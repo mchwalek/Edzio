@@ -40,8 +40,11 @@ Every `ITransferChannel` message starts with a 1-byte type prefix:
 | `0x03` | Chunk | `[4-byte LE fileIndex][4-byte LE chunkIndex][data]` |
 | `0x04` | Done | empty |
 | `0x05` | Error | UTF-8 message |
-| `0x06`–`0x09` | ManifestChunk, ResumeChunk, FlushMarker, FlushAck | See `AGENTS.md` |
-| `0x0A` | Offer | UTF-8 JSON `TransferOffer` — instant LAN send, before any manifest |
+| `0x06` | ManifestChunk | `[4-byte LE totalParts][4-byte LE partIndex]` + UTF-8 JSON slice of `TransferManifest` |
+| `0x07` | ResumeChunk | `[4-byte LE totalParts][4-byte LE partIndex]` + UTF-8 JSON slice of the received-chunk array |
+| `0x08` | FlushMarker | 4-byte LE lane index — end-to-end drain barrier, `MultiWebRtcChannel` only |
+| `0x09` | FlushAck | 4-byte LE lane index — receiver's echo of a `FlushMarker`, `MultiWebRtcChannel` only |
+| `0x0A` | Offer | UTF-8 JSON `TransferOffer` (sender name + file list) — instant LAN send, sent before any manifest |
 | `0x0B` | OfferResponse | 1 byte: 1 = accept, 0 = decline |
 
 ## Adding a Feature to Core
