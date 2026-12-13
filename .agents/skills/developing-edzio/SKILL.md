@@ -15,13 +15,16 @@ Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platf
 
 | Type | Location | Purpose |
 | ---- | -------- | ------- |
-| `ITransferChannel` | `Core/Transfer/` | Abstraction over P2P transport. Only implementation: `WebRtcChannel`. |
+| `ITransferChannel` | `Core/Transfer/` | Abstraction over P2P transport. Implementations: `WebRtcChannel`, `MultiWebRtcChannel`, `TcpTransferChannel` (LAN). |
 | `TransferSession` | `Core/Transfer/` | Static class. `SendAsync` + `ReceiveAsync` implement the full wire protocol. |
 | `ChunkEngine` | `Core/Transfer/` | Splits files into 256 KB chunks, computes SHA-256, writes/assembles on receive. |
 | `TransferManifestBuilder` | `Core/Transfer/` | Builds `TransferManifest` from a list of file/folder paths. |
 | `TransferRepository` | `Core/Persistence/` | SQLite via EF Core. Tracks session state and which chunks have been received. |
 | `ISignalingClient` | `Core/Signaling/` | WebRTC handshake via SignalR. Real impl: `SignalingClient`. Test double: `FakeSignalingClient`. |
 | `ILocalDiscovery` | `Core/Discovery/` | mDNS via Makaretu.Dns. Real impl: `MdnsDiscovery`. Test double: `FakeLocalDiscovery`. |
+| `InstantReceiveService` | `Core/Transfer/` | Always-on `LanDirectListener` accept loop. Runs the Offer/OfferResponse handshake (`InstantSendHandshake`), raises `IncomingOffer`. One inbound transfer at a time; other offers are auto-declined. |
+| `IncomingTransferCoordinator` | `Desktop/Services/` | Singleton started from `AppShell`. Shows the Accept/Decline prompt and runs `TransferSession.ReceiveAsync`. |
+| `IEdzioLogger` | `Core/Logging/` | `Info`/`Warn` logging seam for Core. Desktop adapter: `EdzioComponentLogger(component)` → `EdzioLog`. `LanDirect`/`LanDirectListener` still take `Action<string>`. |
 | `SignalingHub` | `SignalingServer/Hubs/` | SignalR hub. Manages pairing codes and ICE relay. Stateless (no DB). |
 | `PairingCodeService` | `SignalingServer/Services/` | Thread-safe 6-char code generation + matching. Codes expire after 10 minutes. |
 | `SignalingHealthMonitor` | `Desktop/Services/` | Polls `/health` every 30s. Drives the status dot in the nav bar. |
@@ -37,6 +40,12 @@ Every `ITransferChannel` message starts with a 1-byte type prefix:
 | `0x03` | Chunk | `[4-byte LE fileIndex][4-byte LE chunkIndex][data]` |
 | `0x04` | Done | empty |
 | `0x05` | Error | UTF-8 message |
+| `0x06` | ManifestChunk | `[4-byte LE totalParts][4-byte LE partIndex]` + UTF-8 JSON slice of `TransferManifest` |
+| `0x07` | ResumeChunk | `[4-byte LE totalParts][4-byte LE partIndex]` + UTF-8 JSON slice of the received-chunk array |
+| `0x08` | FlushMarker | 4-byte LE lane index — end-to-end drain barrier, `MultiWebRtcChannel` only |
+| `0x09` | FlushAck | 4-byte LE lane index — receiver's echo of a `FlushMarker`, `MultiWebRtcChannel` only |
+| `0x0A` | Offer | UTF-8 JSON `TransferOffer` (sender name + file list) — instant LAN send, sent before any manifest |
+| `0x0B` | OfferResponse | 1 byte: 1 = accept, 0 = decline |
 
 ## Adding a Feature to Core
 
@@ -66,6 +75,14 @@ Steps:
 ## MAUI DI Gotcha
 
 `ContentTemplate="{DataTemplate pages:Foo}"` in XAML bypasses DI and calls the parameterless constructor. If your page requires injected services this will throw `MissingMethodException` at runtime with no compile error. Always set `ShellContent.Content` from DI in code-behind instead.
+
+## Instant Receive UI
+
+Tapping a nearby peer in `SendViewModel` connects with `LanDirect.TryConnectAsync` (no pairing code, no signaling). On the receiving side `IncomingTransferCoordinator` drives the existing Receive page. `ReceiveViewModel` is a **DI singleton** for this reason: the coordinator calls `BeginInstantReceive`, `CreateInstantReceiveProgress`, `CompleteInstantReceive` and `FailInstantReceive`. `ReceivePage.OnAppearing` skips the signaling flow when `IsInstantMode` is true. `ResetState()` runs at the start of every receive so a previous transfer's state does not leak. Do not make `ReceiveViewModel` transient.
+
+## Gotchas
+
+- On Windows PowerShell, do not edit a PR body by concatenating `gh pr view --json body -q .body`. It returns a line array and `+` joins it with spaces, which destroys the markdown. Write the body to a file and run `gh pr edit --body-file`.
 
 ## Signaling Server Changes
 

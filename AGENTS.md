@@ -92,7 +92,7 @@ dotnet publish src/Edzio.Desktop/Edzio.Desktop.csproj `
 - File paths in manifests always use forward slashes regardless of OS
 - Desktop pages are created from DI (never `new Page()`) — see AppShell.xaml.cs
 - ViewModels inherit `BaseViewModel : INotifyPropertyChanged` with `SetProperty<T>` helper
-- `TransferMessageType` byte prefix on every ITransferChannel message (0x01–0x09)
+- `TransferMessageType` byte prefix on every ITransferChannel message (0x01–0x0B)
 
 ## Key Interfaces
 
@@ -133,17 +133,7 @@ interface ILocalDiscovery : IAsyncDisposable {
 
 ## Transfer Protocol (wire format)
 
-Every `ITransferChannel` message starts with a 1-byte type tag:
-
-| Byte | Type | Payload |
-| ---- | ---- | ------- |
-| `0x03` | Chunk | 4-byte LE fileIndex + 4-byte LE chunkIndex + raw chunk bytes |
-| `0x04` | Done | empty |
-| `0x05` | Error | UTF-8 error message |
-| `0x06` | ManifestChunk | 4-byte LE totalParts + 4-byte LE partIndex + UTF-8 JSON slice of `TransferManifest` |
-| `0x07` | ResumeChunk | 4-byte LE totalParts + 4-byte LE partIndex + UTF-8 JSON slice of the received-chunk array |
-| `0x08` | FlushMarker | 4-byte LE lane index — end-to-end drain barrier, `MultiWebRtcChannel` only |
-| `0x09` | FlushAck | 4-byte LE lane index — receiver's echo of a `FlushMarker`, `MultiWebRtcChannel` only |
+Every `ITransferChannel` message starts with a 1-byte type tag (`0x01`–`0x0B`). The message table is in the **developing-edzio** skill, "Wire Protocol". `TransferMessageType` is the canonical source.
 
 ## Signaling Server Endpoints
 
