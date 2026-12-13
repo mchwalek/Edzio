@@ -1,4 +1,5 @@
 using Edzio.Core.Lan;
+using Edzio.Core.Logging;
 
 namespace Edzio.Core.Transfer;
 
@@ -54,28 +55,31 @@ public sealed class InstantReceiveService : IAsyncDisposable
     public event EventHandler<IncomingOfferEventArgs>? IncomingOffer;
 
     /// <summary>Starts the LAN listener and the background accept loop.</summary>
-    public void Start(Action<string>? log = null)
+    /// <param name="logger">Optional logger for listener and connection diagnostics.</param>
+    public void Start(IEdzioLogger? logger = null)
     {
-        _listener = LanDirectListener.Start(_addresses, log);
+        // LanDirect predates IEdzioLogger and takes a delegate, so adapt the logger here.
+        Action<string>? lanLog = logger is null ? null : logger.Info;
+        _listener = LanDirectListener.Start(_addresses, lanLog);
         _cts = new CancellationTokenSource();
-        _acceptLoopTask = Task.Run(() => AcceptLoopAsync(log, _cts.Token));
+        _acceptLoopTask = Task.Run(() => AcceptLoopAsync(lanLog, logger, _cts.Token));
     }
 
     /// <summary>Called by the accepted-transfer handler once <see cref="TransferSession.ReceiveAsync"/> completes or fails, so the service can accept the next offer.</summary>
     public void NotifyTransferFinished() => Interlocked.Exchange(ref _transferInProgress, 0);
 
-    private async Task AcceptLoopAsync(Action<string>? log, CancellationToken ct)
+    private async Task AcceptLoopAsync(Action<string>? lanLog, IEdzioLogger? logger, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             ITransferChannel? channel = null;
             try
             {
-                channel = await _listener!.AcceptAsync(ct, log);
+                channel = await _listener!.AcceptAsync(ct, lanLog);
                 var offer = await InstantSendHandshake.ReceiveOfferAsync(channel, ct);
 
                 // ponytail: only one inbound transfer at a time; auto-decline concurrent offers. Add a queue if users need parallel receives.
-                if (Interlocked.CompareExchange(ref _transferInProgress, 0, 0) == 1)
+                if (Volatile.Read(ref _transferInProgress) == 1)
                 {
                     await InstantSendHandshake.SendResponseAsync(channel, accept: false, ct);
                     await channel.DisposeAsync();
@@ -107,7 +111,7 @@ public sealed class InstantReceiveService : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                log?.Invoke($"InstantReceiveService: dropping bad connection: {ex.Message}");
+                logger?.Warn($"InstantReceiveService: dropping bad connection: {ex.Message}");
                 if (channel is not null) await channel.DisposeAsync();
             }
         }

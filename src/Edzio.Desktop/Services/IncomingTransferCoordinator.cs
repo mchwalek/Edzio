@@ -37,7 +37,7 @@ public sealed class IncomingTransferCoordinator
     public async void Start()
     {
         _instantReceiveService.IncomingOffer += OnIncomingOffer;
-        _instantReceiveService.Start(log: msg => EdzioLog.Info("InstantReceive", msg));
+        _instantReceiveService.Start(new EdzioComponentLogger("InstantReceive"));
 
         var ad = _instantReceiveService.Advertisement!;
         _mdnsDiscovery.SetAdvertisement(ad.Port, ad.CertSha256Hex, ad.TokenBase64);

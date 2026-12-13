@@ -1,4 +1,5 @@
 using System.Threading;
+using Edzio.Core.Logging;
 using Makaretu.Dns;
 
 namespace Edzio.Core.Discovery;
@@ -9,7 +10,7 @@ public sealed class MdnsDiscovery : ILocalDiscovery
     private const string ServiceType = "_edzio._tcp";
     private const int DefaultPort = 7777;
     private readonly string _displayName;
-    private readonly Action<string>? _log;
+    private readonly IEdzioLogger? _logger;
     private readonly Dictionary<string, LocalPeer> _peers = new();
     private readonly object _lock = new();
 
@@ -36,12 +37,12 @@ public sealed class MdnsDiscovery : ILocalDiscovery
     /// <summary>Creates a new mDNS discovery instance.</summary>
     /// <param name="displayName">The name to advertise for this instance; defaults to the machine name.</param>
     /// <param name="port">The LAN listener port to advertise.</param>
-    /// <param name="log">Optional sink for diagnostic log lines (advertise/query/discovery/shutdown events).</param>
-    public MdnsDiscovery(string? displayName = null, int port = DefaultPort, Action<string>? log = null)
+    /// <param name="logger">Optional logger for diagnostic messages (advertise/query/discovery/shutdown events).</param>
+    public MdnsDiscovery(string? displayName = null, int port = DefaultPort, IEdzioLogger? logger = null)
     {
         _displayName = displayName ?? Environment.MachineName;
         _advertisedPort = port;
-        _log = log;
+        _logger = logger;
     }
 
     /// <summary>Configures the LAN endpoint this instance advertises. Call before <see cref="StartAsync"/>.</summary>
@@ -67,12 +68,12 @@ public sealed class MdnsDiscovery : ILocalDiscovery
         profile.AddProperty("certSha256", _certSha256Hex);
         profile.AddProperty("token", _tokenBase64);
         _sd.Advertise(profile);
-        _log?.Invoke($"Advertising '{_displayName}' ({InstanceId}) on port {_advertisedPort}");
+        _logger?.Info($"Advertising '{_displayName}' ({InstanceId}) on port {_advertisedPort}");
         _sd.ServiceInstanceDiscovered += OnServiceInstanceDiscovered;
         _sd.ServiceInstanceShutdown += OnServiceInstanceShutdown;
         _mdns.NetworkInterfaceDiscovered += (_, _) =>
         {
-            _log?.Invoke("Network interfaces changed, re-querying");
+            _logger?.Info("Network interfaces changed, re-querying");
             SendInstanceQuery();
         };
         _mdns.Start(); // Must start before querying — Start() discovers network interfaces and sets the max packet size
@@ -88,14 +89,14 @@ public sealed class MdnsDiscovery : ILocalDiscovery
     private void SendInstanceQuery()
     {
         if (_mdns is null) return;
-        _log?.Invoke($"Sending PTR query for {QueryName}");
+        _logger?.Info($"Sending PTR query for {QueryName}");
         _mdns.SendQuery(QueryName, type: DnsType.PTR);
     }
 
     /// <inheritdoc />
     public Task StopAsync()
     {
-        _log?.Invoke("Stopping discovery");
+        _logger?.Info("Stopping discovery");
         _queryTimer?.Dispose();
         _queryTimer = null;
         _sd?.Dispose();
@@ -137,7 +138,7 @@ public sealed class MdnsDiscovery : ILocalDiscovery
         if (addresses.Count == 0) return;
         if (instanceId == InstanceId) return; // self
 
-        _log?.Invoke($"Discovered '{displayName ?? key}' ({instanceId}) at [{string.Join(", ", addresses)}]:{port}");
+        _logger?.Info($"Discovered '{displayName ?? key}' ({instanceId}) at [{string.Join(", ", addresses)}]:{port}");
 
         var peer = new LocalPeer(displayName ?? key, addresses, port, instanceId, certSha256Hex, tokenBase64);
         lock (_lock) { _peers[key] = peer; }
@@ -146,7 +147,7 @@ public sealed class MdnsDiscovery : ILocalDiscovery
         if (!_foundFirstPeer)
         {
             _foundFirstPeer = true;
-            _log?.Invoke("First peer found, stopping periodic re-query");
+            _logger?.Info("First peer found, stopping periodic re-query");
             _queryTimer?.Dispose();
             _queryTimer = null;
         }
@@ -160,7 +161,7 @@ public sealed class MdnsDiscovery : ILocalDiscovery
         lock (_lock) { removed = _peers.Remove(key); }
         if (removed)
         {
-            _log?.Invoke($"Peer '{key}' shut down / left the network");
+            _logger?.Info($"Peer '{key}' shut down / left the network");
             PeersChanged?.Invoke(this, DiscoveredPeers);
         }
     }
