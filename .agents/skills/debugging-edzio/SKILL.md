@@ -131,6 +131,10 @@ EdzioLog.Info("Component", "message");
 
 Record the log file paths in the **Log / Artifact Locations** section of the PROGRESS.md at the start of every investigation.
 
+## Testing with a VM
+
+Nearby Devices uses mDNS, which reaches only peers on the same local network. A VirtualBox VM in NAT mode (`10.0.2.x`) never appears there. Use Bridged or Host-Only networking for the VM. A pairing-code send from a NAT'd VM still works: LAN-direct times out after 2 s (`[LanDirect] No address connected`) and the negotiator falls back to WebRTC.
+
 ## Step 1–4 — Run systematic-debugging
 
 **REQUIRED:** Load and follow `superpowers:systematic-debugging` for all four phases (Root Cause → Pattern → Hypothesis → Implementation).

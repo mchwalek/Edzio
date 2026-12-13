@@ -92,7 +92,7 @@ dotnet publish src/Edzio.Desktop/Edzio.Desktop.csproj `
 - File paths in manifests always use forward slashes regardless of OS
 - Desktop pages are created from DI (never `new Page()`) — see AppShell.xaml.cs
 - ViewModels inherit `BaseViewModel : INotifyPropertyChanged` with `SetProperty<T>` helper
-- `TransferMessageType` byte prefix on every ITransferChannel message (0x01–0x09)
+- `TransferMessageType` byte prefix on every ITransferChannel message (0x01–0x0B)
 
 ## Key Interfaces
 
@@ -144,6 +144,8 @@ Every `ITransferChannel` message starts with a 1-byte type tag:
 | `0x07` | ResumeChunk | 4-byte LE totalParts + 4-byte LE partIndex + UTF-8 JSON slice of the received-chunk array |
 | `0x08` | FlushMarker | 4-byte LE lane index — end-to-end drain barrier, `MultiWebRtcChannel` only |
 | `0x09` | FlushAck | 4-byte LE lane index — receiver's echo of a `FlushMarker`, `MultiWebRtcChannel` only |
+| `0x0A` | Offer | UTF-8 JSON `TransferOffer` (sender name + file list) — instant LAN send, sent before any manifest |
+| `0x0B` | OfferResponse | 1 byte: 1 = accept, 0 = decline |
 
 ## Signaling Server Endpoints
 

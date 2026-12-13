@@ -26,6 +26,8 @@ dotnet publish src/Edzio.Desktop/Edzio.Desktop.csproj `
   --self-contained false
 ```
 
+`scripts/publish-desktop.ps1` wraps this: it runs build and tests, warns about uncommitted changes, then publishes. Flags: `-SkipTests`, `-SelfContained`, `-IncludeSymbols` (without it, `*.pdb` files are removed from the output).
+
 **Output:** `src/Edzio.Desktop/bin/Release/net10.0-windows10.0.19041.0/win-x64/publish/`
 
 | File | Keep? | Notes |
