@@ -12,10 +12,21 @@ metadata:
 | Suite | Command | Files | What it tests |
 | ----- | ------- | ----- | ------------- |
 | Core unit tests | `dotnet test tests/Edzio.Core.Tests/` | `tests/Edzio.Core.Tests/**/*.cs` | Transfer engine, chunking, persistence, signaling client, discovery |
-| Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching |
-| Full suite | `dotnet test Edzio.slnx` | both | All 42 tests (36 Core + 6 Server, 1 skipped) |
+| Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver |
+| Full suite | `dotnet test Edzio.slnx` | both | 148 tests: 136 Core (4 skipped) + 12 Server. Counts from the last verified run. Run the command for current numbers. |
 
-The single skipped test is `WebRtcChannelLoopbackTest.TwoChannels_ExchangeData_Bidirectionally` — requires real network interfaces and is marked `[Fact(Skip = "Integration - requires loopback ICE negotiation; run manually")]`. The other two tests in that class run normally. This 1 skip is expected.
+Expect 4 skipped tests. Each has `Skip = "..."` in the source:
+
+| Test | Skip reason |
+| ---- | ----------- |
+| `WebRtcChannelLoopbackTest.TwoChannels_ExchangeData_Bidirectionally` | Integration: needs loopback ICE negotiation. |
+| `WebRtcChannelLoopbackTest.ConnectAsync_PairedChannels_ExchangeSdp` | Integration: needs real network interfaces. |
+| `WebRtcChannelLoopbackTest.Benchmark_RawChannelThroughput_18MB` | Diagnostic timing benchmark. |
+| `FullPipelineBenchmarkTests.Benchmark_FullPipeline_18MB_RealSqliteAndDisk` | Diagnostic timing benchmark. |
+
+Run a skipped test by hand: remove its `Skip` argument, run it, then restore the argument.
+
+`benchmarks/Edzio.Benchmarks` is a BenchmarkDotNet console project, not a test project. `dotnet test` does not run it.
 
 ## Running Tests
 
@@ -146,7 +157,7 @@ stub.EnqueueInbound(new byte[] { 0x04 });
 ### New Core unit test
 
 1. Create file in the matching subfolder under `tests/Edzio.Core.Tests/`
-2. Use `FakeSignalingClient`, `FakeLocalDiscovery`, or `StubTransferChannel` as needed
+2. Use `FakeSignalingClient` or `FakeLocalDiscovery` as needed. For a channel, define a `StubChannel` inline in the test file
 3. For file-touching tests: use a temp directory pattern
 4. For persistence tests: use in-memory SQLite pattern
 5. Run: `dotnet test tests/Edzio.Core.Tests/Edzio.Core.Tests.csproj`
@@ -163,6 +174,6 @@ stub.EnqueueInbound(new byte[] { 0x04 });
 | ------------------- | ----------------- |
 | A class or static class | `{ClassName}Tests.cs` |
 | A fake/stub for use by others | `Fake{InterfaceName}.cs` |
-| A stub channel | `StubTransferChannel.cs` |
+| A stub channel | Define `StubChannel` inline in the test file. No shared file exists. |
 
 Test files mirror the `src/` structure under `tests/Edzio.Core.Tests/`.

@@ -1,156 +1,116 @@
 # Edzio
 
-> **Early development.** Edzio is a young, actively-developed project and not yet production-ready. APIs, protocols, and behavior may change without notice, and you should expect bugs. Only the Windows desktop app and signaling server exist today; see [Current status](#current-status) below.
+Peer-to-peer file sharing for people who do not want to set anything up. Files and folders go straight from one device to another. There are no accounts and no cloud storage. A small signaling server pairs two devices. File data never touches it.
 
-P2P file sharing for non-technical users. Send arbitrarily large files and folders directly between devices — no accounts, no cloud storage, no need to know anyone's IP address.
+Status: early development. Only the Windows desktop app (.NET MAUI) and the signaling server exist. Android, macOS, iOS and a web client are planned, not started. Expect rough edges.
 
-Inspired by [PairDrop](https://pairdrop.net/), with added support for resumable transfers and native desktop and mobile apps.
+## How a transfer works
 
----
+There are two ways to start one:
 
-## How it works
+- **Nearby devices (same network).** Each running app advertises itself over mDNS (`_edzio._tcp`). The sender picks a device from the list, the receiver gets an Accept/Decline prompt, and the files go over a direct TLS connection. No code and no signaling server.
+- **Pairing code (any network).** The receiver shows a 6-character code, the sender types it in. The signaling server matches the two and relays connection setup messages. The code is single-use and expires after 10 minutes.
 
-Two devices pair using a short 6-character code (e.g. `MAPLE7`). One person taps **Receive**, shares the code with the other, who enters it on the **Send** screen. A direct WebRTC connection is established between the two devices; the signaling server matches them and then steps aside — file data travels peer-to-peer and never passes through any server.
+With a pairing code, the sender then picks a transport (see below). Either way, file data is split into chunks, each with a SHA-256 hash in the manifest. The receiver checks every chunk, writes it at its final offset in a `.part` file, and records it in SQLite.
 
-On the same local network, devices appear automatically without any code entry (like AirDrop).
+## Transports
 
-Transfers are chunked and resumable. If a connection drops mid-transfer, reconnecting and entering a new code resumes from the last completed chunk.
+`TransferChannelNegotiator` chooses between two implementations of `ITransferChannel`:
 
----
+1. **LAN-direct** (`src/Edzio.Core/Lan`). The receiver opens a TLS listener on a random port with an ephemeral self-signed certificate and a one-time token. It sends the addresses, port, certificate SHA-256 and token to the sender through the signaling relay. The sender races a TCP connect to every advertised address, pins the certificate by its fingerprint, and sends the token. Messages are framed with a 4-byte length prefix.
+2. **WebRTC** (`src/Edzio.Core/WebRtc`, SIPSorcery). Used when the LAN path is not available.
 
-## Features
+The sender waits up to 2.5 s for the LAN advertisement and gives the LAN connection 2 s. If either step fails, it falls back to WebRTC. The receiver listens for the LAN connection and answers WebRTC at the same time. Whichever connects first is used and the other is torn down.
 
-- Direct P2P transfer — file data never touches a server
-- Resumable transfers — interrupted sends continue from where they left off
-- Folder sharing — send entire directory trees without zipping
-- No accounts — zero sign-up, zero configuration for end users
-- Local network auto-discovery via mDNS
-- Internet transfers via short pairing codes
-- Optional TURN relay for difficult NAT environments (user-configured)
+### Striped WebRTC
 
----
+One SCTP association in SIPSorcery is limited by a congestion window that stays near 4380 bytes, so throughput is roughly that window divided by the round-trip time. `MultiWebRtcChannel` opens 8 data channels, each with its own SCTP association, and spreads messages across them. This works because chunks carry their own file and chunk index and are verified one by one, so arrival order does not matter. The one ordering rule, that `Done` arrives after every chunk, is enforced by a flush barrier (`FlushMarker` / `FlushAck` messages on each lane). The 8-lane default is a constant, not a setting.
 
-## Current status
+NAT traversal uses Google's public STUN server (`stun.l.google.com:19302`). A TURN server can be set in Settings; none is configured by default.
 
-**Early development (Phase 1 in progress):** Windows desktop app + signaling server exist and can transfer files end-to-end, but the project is young, largely untested outside development, and still has rough edges (see recent fixes in `decisions.md`/commit history for examples of bugs found and fixed during early dogfooding). Not recommended for production or mission-critical use yet.
+## Wire protocol
 
-| Platform | Status |
-|----------|--------|
-| Windows desktop | Early / in development |
-| Android | Planned (Phase 2) |
-| Web (Blazor) | Planned (Phase 3) |
-| macOS | Planned (Phase 3) |
-| iOS | Planned (Phase 3) |
+Every message starts with a 1-byte type tag (`0x01` to `0x0B`). `TransferMessageType` is the definitive list: manifest, resume, chunk, done, error, fragmented manifest and resume, the two flush messages, and the offer and offer-response used by nearby-device sends. A chunk message is `[type][4-byte file index][4-byte chunk index][data]` and is 262,144 bytes at most, which is the SCTP message limit.
 
----
+Resume: the receiver replies to the manifest with the chunks it already has for that session ID, and the sender skips them. The Core library and the tests cover this. The desktop app currently creates a new session ID for every send, so a manual retry does not resume yet. A chunk that fails its hash check aborts the transfer.
 
-## Project structure
+## Repository layout
 
 ```
-Edzio/
-├── src/
-│   ├── Edzio.Core/              # Shared .NET 8 library
-│   │   ├── Models/              # TransferManifest, FileEntry, ChunkInfo
-│   │   ├── Transfer/            # ChunkEngine, TransferSession, ITransferChannel
-│   │   ├── Persistence/         # SQLite session/chunk tracking (EF Core)
-│   │   ├── Signaling/           # ISignalingClient, SignalingClient (SignalR)
-│   │   ├── WebRtc/              # WebRtcChannel (SIPSorcery)
-│   │   └── Discovery/           # MdnsDiscovery (Makaretu.Dns)
-│   ├── Edzio.SignalingServer/   # ASP.NET Core + SignalR pairing hub
-│   └── Edzio.Desktop/          # .NET MAUI Windows app
-└── tests/
-    ├── Edzio.Core.Tests/        # 35 unit tests
-    └── Edzio.SignalingServer.Tests/ # 6 unit tests
+src/
+  Edzio.Core/             .NET 8 library, no UI dependencies
+    Models/               TransferManifest, FileEntry, ChunkInfo
+    Transfer/             ChunkEngine, TransferSession, TransferChannelNegotiator,
+                          InstantReceiveService, ITransferChannel
+    Lan/                  LanDirect, LanDirectListener, TcpTransferChannel
+    WebRtc/               WebRtcChannel, MultiWebRtcChannel
+    Signaling/            ISignalingClient, SignalingClient (SignalR)
+    Discovery/            MdnsDiscovery
+    Persistence/          EF Core + SQLite transfer state
+  Edzio.SignalingServer/  ASP.NET Core 10 + SignalR hub, pairing codes
+  Edzio.Desktop/          .NET MAUI 10 Windows app
+tests/
+  Edzio.Core.Tests/
+  Edzio.SignalingServer.Tests/
+benchmarks/
+  Edzio.Benchmarks/       BenchmarkDotNet
+infra/                    Bicep templates and OIDC setup script
+.github/workflows/        deploy-signaling-server.yml
+scripts/                  publish-desktop.ps1
 ```
 
----
+## Build and run
 
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────┐
-│               Signaling Server                       │
-│        (ASP.NET Core + SignalR)                      │
-│  Generates pairing codes, matches peers,             │
-│  relays WebRTC ICE candidates.                       │
-│  File data never passes through here.                │
-└─────────────────────┬────────────────────────────────┘
-                      │ WebSocket (tiny JSON messages only)
-          ┌───────────┴───────────┐
-          │                       │
-   ┌──────▼──────┐         ┌──────▼──────┐
-   │  Peer A     │         │  Peer B     │
-   │  (Sender)   │◄───────►│  (Receiver) │
-   │             │ WebRTC  │             │
-   └─────────────┘  P2P   └─────────────┘
-```
-
-**Transfer protocol:** Files are split into 256 KB chunks, each with a SHA-256 hash. The sender streams chunks; the receiver verifies each one and records progress to SQLite. On reconnect, the receiver reports which chunks it already has and the sender skips them.
-
-**NAT traversal:** STUN by default (Google's public servers). Users can configure their own TURN relay in Settings for networks where direct P2P fails.
-
----
-
-## Building
-
-Prerequisites: .NET 10 SDK, MAUI workload (`dotnet workload install maui-windows`).
+Needs the .NET 10 SDK and the MAUI Windows workload (`dotnet workload install maui-windows`).
 
 ```powershell
-# Run all tests
+dotnet build Edzio.slnx
 dotnet test Edzio.slnx
 
-# Build Windows desktop app
-dotnet build src/Edzio.Desktop/Edzio.Desktop.csproj -f net10.0-windows10.0.19041.0
+# Signaling server on http://localhost:5000
+dotnet run --project src/Edzio.SignalingServer
 
-# Publish single-file exe (requires .NET 10 runtime on target machine)
+# Single-file Windows exe (needs the .NET 10 runtime on the target machine)
 dotnet publish src/Edzio.Desktop/Edzio.Desktop.csproj `
   -f net10.0-windows10.0.19041.0 -r win-x64 -c Release `
   /p:PublishSingleFile=true --self-contained false
-
-# Run signaling server locally
-dotnet run --project src/Edzio.SignalingServer
 ```
 
----
+`scripts/publish-desktop.ps1` runs build and tests first, then publishes.
 
-## Signaling server deployment
+## Tests
 
-The signaling server runs on Azure Container Apps (free tier, scale-to-zero, single instance — pairing state is held in memory so it can't scale horizontally) in West Europe. Deployment is automated via GitHub Actions using OIDC-based authentication.
+`dotnet test Edzio.slnx`, last run on this branch:
 
-**One-time setup (already done for the primary deployment, needed only if redeploying from scratch):**
+| Project | Total | Passed | Failed | Skipped |
+|---------|------:|-------:|-------:|--------:|
+| Edzio.Core.Tests | 136 | 132 | 0 | 4 |
+| Edzio.SignalingServer.Tests | 12 | 12 | 0 | 0 |
 
-1. Provision infrastructure: `az deployment sub create --location westeurope --template-file infra/main.bicep --parameters infra/main.parameters.json`
-2. Run `infra/setup-oidc.ps1` and add the three printed values as GitHub repository **Secrets** (Settings → Secrets and variables → Actions → Secrets): `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`.
-3. Push to `main` (or run the workflow manually via **Actions → Deploy Signaling Server → Run workflow**). The first successful run publishes `ghcr.io/mchwalek/edzio-signaling` — go to the package's settings on GitHub and change its visibility to **Public** so Azure Container Apps can pull it without credentials (only needed once, the first time the package is created).
+The 4 skipped tests are marked `Skip` in the source. Two are WebRTC integration tests that need ICE negotiation over real network interfaces, and two are diagnostic timing benchmarks (`WebRtcChannelLoopbackTest` has 3 of the 4, `FullPipelineBenchmarkTests` has 1). They are meant to be run by hand. The suite uses xUnit, NSubstitute and FluentAssertions. There is no CI workflow that runs tests.
 
-**Ongoing deployment:** any push to `main` touching `src/Edzio.SignalingServer/**` automatically builds, pushes to ghcr.io, and updates the live Container App — no manual steps.
+## Benchmarks
 
-The server exposes:
-- `GET /health` → `"ok"` (used by the desktop app's status indicator)
-- `WS /signaling` → SignalR hub for pairing and ICE relay
+`benchmarks/Edzio.Benchmarks` measures `MultiWebRtcChannel` throughput for 1, 2, 4 and 8 lanes. Each run sends about 18.5 MB between two channels in one process over loopback. Loopback has almost no latency, so the results show overhead and regressions, not the gain on a real WAN.
 
-After deploying, update the default URL in `SettingsViewModel.DefaultSignalingUrl`:
-```csharp
-public const string DefaultSignalingUrl = "https://edzio-signaling.kindmeadow-5769cf71.westeurope.azurecontainerapps.io";
+```powershell
+dotnet run -c Release --project benchmarks/Edzio.Benchmarks -- --filter "*"
 ```
 
----
+## Signaling server and deployment
 
-## Key design decisions
+The server is stateless apart from in-memory pairing codes, so it runs as a single instance. It exposes `GET /health` and the SignalR hub at `/signaling`. It never sees file data.
 
-| Decision | Choice | Reason |
-|----------|--------|--------|
-| P2P transport | WebRTC (SIPSorcery on native) | Single protocol for all clients; built-in NAT traversal and encryption |
-| NAT traversal | STUN only by default | File data must not pass through any third-party server |
-| Local discovery | mDNS (`_edzio._tcp`) | Zero-config, works like AirDrop on the same network |
-| Internet pairing | 6-char codes, 10-min expiry | Easy to communicate verbally; short window limits brute-force |
-| Code alphabet | `ABCDEFGHJKMNPQRSTUVWXYZ23456789` | Excludes visually ambiguous characters (0, 1, I, O, L) |
-| Chunk size | 256 KB | Balance of overhead vs. memory; negotiated in manifest so it can change |
-| Chunk integrity | SHA-256 per chunk | Detects corruption; corrupt chunks are re-requested |
-| Persistence | SQLite via EF Core | Embedded, zero-config, tracks resume state across restarts |
-| Signaling server | User-hosted, user-overridable | Non-technical users get zero-config; privacy-conscious users can self-host |
-| Accounts | None | Zero friction; security comes from short-lived codes and DTLS encryption |
-| Desktop/mobile UI | .NET MAUI | Single codebase for Windows, macOS, Android, iOS |
-| Web UI | Blazor WASM (Phase 3) | Consistent .NET stack; shares Edzio.Core |
+Infrastructure is in `infra/`:
 
-See `decisions.md` for the full rationale behind each decision.
+- `main.bicep` (subscription scope) creates the resource group `rg-edzio-signaling` and calls `container-apps.bicep`.
+- `container-apps.bicep` creates an Azure Container Apps environment and one app: external HTTPS ingress on port 8080, 0.25 vCPU, 0.5 GiB, scaling from 0 to 1 replica, in West Europe.
+- `setup-oidc.ps1` creates an Entra ID app registration with a federated credential for this repository's `main` branch. Azure login in CI therefore uses no stored password.
+
+`.github/workflows/deploy-signaling-server.yml` runs on a push to `main` that touches `src/Edzio.SignalingServer/**` or the workflow file, and on manual dispatch. It builds the Docker image, pushes it to `ghcr.io/mchwalek/edzio-signaling` tagged with the commit SHA and `latest`, logs in to Azure with OIDC, runs `az containerapp update` with the new image, and then polls `/health` up to 10 times. The workflow does not run tests.
+
+The desktop app uses a default signaling URL (`SettingsViewModel.DefaultSignalingUrl`). It can be changed in Settings to point at a self-hosted server.
+
+## More
+
+`AGENTS.md` has the conventions and a longer description of the code. `decisions.md` records the design decisions as numbered ADRs. Older entries carry a status note where later work changed them, for example the LAN-direct transport (ADR-019) and the striped WebRTC channel (ADR-020).
