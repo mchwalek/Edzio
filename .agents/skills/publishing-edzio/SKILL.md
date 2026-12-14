@@ -48,7 +48,7 @@ To provision the infrastructure from scratch (only needed once, or if the resour
 3. Push to `main` (or trigger the workflow manually) to deploy the first real image.
 
 The server exposes:
-- GET /health → "ok" (polled every 30s by the desktop app's status indicator)
+- GET /health → "ok" (checked by the deploy workflow after each deploy, up to 10 attempts. The desktop app does not poll it)
 - WS /signaling → SignalR hub (single instance, scale-to-zero, listens on port 8080 inside the container)
 
 After deploying, update `SettingsViewModel.DefaultSignalingUrl` with the live Container App URL and republish the desktop app.

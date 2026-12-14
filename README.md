@@ -113,4 +113,4 @@ The desktop app uses a default signaling URL (`SettingsViewModel.DefaultSignalin
 
 ## More
 
-`AGENTS.md` has the conventions and a longer description of the code. `decisions.md` holds the original design decisions from June 2026. Some of them are out of date: it says WebRTC is the only transport, and it says corrupt chunks are re-requested, which the code does not do.
+`AGENTS.md` has the conventions and a longer description of the code. `decisions.md` records the design decisions as numbered ADRs. Older entries carry a status note where later work changed them, for example the LAN-direct transport (ADR-019) and the striped WebRTC channel (ADR-020).

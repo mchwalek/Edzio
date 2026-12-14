@@ -9,15 +9,17 @@ metadata:
 
 ## Architecture in One Paragraph
 
-Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platform code), **Edzio.SignalingServer** (ASP.NET Core + SignalR, matches peers via 6-char codes, never sees file data), and **Edzio.Desktop** (MAUI Windows app). The transfer goes: mDNS or pairing code → WebRTC data channel → chunked manifest → SHA-256-verified chunks → resume on reconnect. All transfer logic lives in Core so future platforms (Android, Web) reuse it unchanged.
+Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platform code), **Edzio.SignalingServer** (ASP.NET Core + SignalR, matches peers via 6-char codes, never sees file data), and **Edzio.Desktop** (MAUI Windows app). The transfer goes in this order. First, mDNS (nearby devices) or a pairing code finds the peer. Then `TransferChannelNegotiator` picks a channel: TLS over TCP on the same LAN, WebRTC otherwise. Then a chunked manifest and SHA-256-verified chunks follow. Resume works when the same session ID reconnects. Nearby-device sends skip signaling and connect with `LanDirect.TryConnectAsync`. WebRTC uses 8 striped SCTP associations (`MultiWebRtcChannel`). The desktop app creates a new session ID for each send, so a manual retry does not resume yet. All transfer logic lives in Core so future platforms (Android, Web) reuse it unchanged.
 
 ## Key Types
 
 | Type | Location | Purpose |
 | ---- | -------- | ------- |
 | `ITransferChannel` | `Core/Transfer/` | Abstraction over P2P transport. Implementations: `WebRtcChannel`, `MultiWebRtcChannel`, `TcpTransferChannel` (LAN). |
+| `TransferChannelNegotiator` | `Core/Transfer/` | Sender: waits up to 2.5 s for the receiver's LAN advertisement, tries `LanDirect.TryConnectAsync` (2 s), falls back to `MultiWebRtcChannel`. Receiver: listens on LAN and answers WebRTC at the same time, keeps the first that connects. |
+| `LanDirect` / `LanDirectListener` | `Core/Lan/` | TLS over TCP. Ephemeral self-signed certificate pinned by SHA-256, one-time token, 4-byte length-prefixed frames (`TcpTransferChannel`). |
 | `TransferSession` | `Core/Transfer/` | Static class. `SendAsync` + `ReceiveAsync` implement the full wire protocol. |
-| `ChunkEngine` | `Core/Transfer/` | Splits files into 256 KB chunks, computes SHA-256, writes/assembles on receive. |
+| `ChunkEngine` | `Core/Transfer/` | Splits files into 256 KB chunks (262,135-byte payload plus a 9-byte header = 262,144 bytes), computes SHA-256, writes/assembles on receive. |
 | `TransferManifestBuilder` | `Core/Transfer/` | Builds `TransferManifest` from a list of file/folder paths. |
 | `TransferRepository` | `Core/Persistence/` | SQLite via EF Core. Tracks session state and which chunks have been received. |
 | `ISignalingClient` | `Core/Signaling/` | WebRTC handshake via SignalR. Real impl: `SignalingClient`. Test double: `FakeSignalingClient`. |
@@ -27,7 +29,7 @@ Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platf
 | `IEdzioLogger` | `Core/Logging/` | `Info`/`Warn` logging seam for Core. Desktop adapter: `EdzioComponentLogger(component)` → `EdzioLog`. `LanDirect`/`LanDirectListener` still take `Action<string>`. |
 | `SignalingHub` | `SignalingServer/Hubs/` | SignalR hub. Manages pairing codes and ICE relay. Stateless (no DB). |
 | `PairingCodeService` | `SignalingServer/Services/` | Thread-safe 6-char code generation + matching. Codes expire after 10 minutes. |
-| `SignalingHealthMonitor` | `Desktop/Services/` | Polls `/health` every 30s. Drives the status dot in the nav bar. |
+| `SignalingConnectionManager` | `Core/Signaling/` | Connects `ISignalingClient` eagerly and retries every 10 s while down. Desktop wrapper: `ConnectionStatusViewModel` drives the connection status bar. |
 
 ## Wire Protocol
 

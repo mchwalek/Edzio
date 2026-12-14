@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**Edzio** — cross-platform P2P file sharing for non-technical users. Files transfer directly between devices via WebRTC; no cloud storage, no accounts. A lightweight signaling server handles peer discovery only — file data never touches it.
+**Edzio** — cross-platform P2P file sharing for non-technical users. Files transfer directly between devices. There is no cloud storage and there are no accounts. Two transports exist: TLS over TCP on the same LAN (`Core/Lan`), and WebRTC otherwise (`Core/WebRtc`). `TransferChannelNegotiator` chooses between them. A lightweight signaling server handles peer discovery only — file data never touches it.
 
 **Stack:** .NET 8 (Core library), .NET 10 MAUI (Windows desktop), ASP.NET Core 10 + SignalR (signaling server). Solution file: `Edzio.slnx`.
 
@@ -22,11 +22,14 @@
 | Core library | .NET 8 class library (`net8.0`) |
 | Signaling server | ASP.NET Core 10, SignalR hub (`net10.0`) |
 | Desktop app | .NET MAUI 10 Windows (`net10.0-windows10.0.19041.0`) |
-| P2P transport | WebRTC via SIPSorcery 8.0.23 |
+| LAN transport | TLS over TCP (`System.Net.Security`), ephemeral self-signed certificate |
+| WebRTC transport | SIPSorcery 10.0.16 |
 | Local discovery | mDNS via Makaretu.Dns.Multicast 0.27.0 |
 | Signaling client | Microsoft.AspNetCore.SignalR.Client 8.0 |
 | Persistence | EF Core 8.0 + SQLite |
-| Unit tests | xUnit 2.9, NSubstitute 5, FluentAssertions 6 |
+| Unit tests | xUnit 2.9, NSubstitute 5, FluentAssertions 6, Microsoft.Extensions.TimeProvider.Testing (Core tests) |
+| Benchmarks | BenchmarkDotNet 0.15.8 (`net10.0`) |
+| Infrastructure | Bicep, Azure Container Apps, GitHub Actions (OIDC login to Azure) |
 
 ## Project Structure
 
@@ -37,27 +40,37 @@ Edzio/
 │   │   ├── Models/                  # TransferManifest, FileEntry, ChunkInfo (records)
 │   │   ├── Transfer/                # ChunkEngine, TransferSession, ITransferChannel,
 │   │   │                            # TransferMessageType, TransferProgress, TransferException,
-│   │   │                            # TransferChannelNegotiator (races LAN-direct vs WebRTC)
+│   │   │                            # TransferChannelNegotiator (LAN-direct first, WebRTC fallback),
+│   │   │                            # InstantReceiveService, InstantSendHandshake, TransferOffer
 │   │   ├── Persistence/             # TransferDbContext, TransferRepository, EF entities
 │   │   ├── Signaling/               # ISignalingClient, SignalingClient, SignalingMessages,
+│   │   │                            # SignalingConnectionManager (retries every 10 s),
 │   │   │                            # IndexedSignalingClient (per-lane demux for MultiWebRtcChannel)
 │   │   ├── Lan/                     # TcpTransferChannel, LanDirect, LanDirectListener —
 │   │   │                            # the same-LAN fast path (TLS over TCP)
 │   │   ├── WebRtc/                  # WebRtcChannel (fallback ITransferChannel impl), WebRtcRole,
-│   │   │                            # MultiWebRtcChannel (stripes across N parallel SCTP
+│   │   │                            # MultiWebRtcChannel (stripes across 8 parallel SCTP
 │   │   │                            # associations for cross-network peers)
+│   │   ├── Logging/                 # IEdzioLogger
 │   │   └── Discovery/               # ILocalDiscovery, MdnsDiscovery, LocalPeer
 │   ├── Edzio.SignalingServer/       # ASP.NET Core minimal API + SignalR
 │   │   ├── Hubs/SignalingHub.cs     # SignalR hub: RegisterReceiver, JoinAsSender, relay methods
-│   │   └── Services/PairingCodeService.cs  # Thread-safe 6-char code generation
+│   │   ├── Services/PairingCodeService.cs  # Thread-safe 6-char code generation
+│   │   └── Dockerfile               # Image built by the deploy workflow
 │   └── Edzio.Desktop/              # .NET MAUI Windows app
 │       ├── Pages/                   # HomePage, SendPage, ReceivePage, SettingsPage
-│       ├── ViewModels/              # MVVM — BaseViewModel, Home/Send/Receive/SettingsViewModel
-│       ├── Services/                # SignalingHealthMonitor (polls /health every 30s)
+│       ├── ViewModels/              # MVVM — BaseViewModel, Home/Send/Receive/Settings/ConnectionStatusViewModel
+│       ├── Services/                # IncomingTransferCoordinator, EdzioLog, EdzioComponentLogger
+│       ├── Controls/                # TransferProgressView
 │       └── Converters/              # InverseBoolConverter
-└── tests/
-    ├── Edzio.Core.Tests/            # 35 unit tests + 1 skipped integration test
-    └── Edzio.SignalingServer.Tests/ # 6 unit tests
+├── tests/
+│   ├── Edzio.Core.Tests/            # Core unit tests (mirrors src/Edzio.Core layout)
+│   └── Edzio.SignalingServer.Tests/ # Server unit tests
+├── benchmarks/
+│   └── Edzio.Benchmarks/            # BenchmarkDotNet: MultiWebRtcChannel throughput, 1/2/4/8 lanes
+├── infra/                           # main.bicep, container-apps.bicep, setup-oidc.ps1
+├── scripts/                         # publish-desktop.ps1 (build, test, publish)
+└── .github/workflows/               # deploy-signaling-server.yml
 ```
 
 ## Development Commands
@@ -74,6 +87,9 @@ dotnet test Edzio.slnx
 
 # Run only Core tests
 dotnet test tests/Edzio.Core.Tests/Edzio.Core.Tests.csproj
+
+# Run the MultiWebRtcChannel throughput benchmarks
+dotnet run -c Release --project benchmarks/Edzio.Benchmarks -- --filter "*"
 
 # Run signaling server locally (listens on http://localhost:5000)
 dotnet run --project src/Edzio.SignalingServer
@@ -97,11 +113,13 @@ dotnet publish src/Edzio.Desktop/Edzio.Desktop.csproj `
 ## Key Interfaces
 
 ```csharp
-// The P2P transport abstraction — implemented by WebRtcChannel
+// The P2P transport abstraction — implemented by TcpTransferChannel (LAN),
+// WebRtcChannel and MultiWebRtcChannel (WebRTC)
 interface ITransferChannel : IAsyncDisposable {
     Task SendAsync(byte[] data, CancellationToken ct = default);
     Task<byte[]> ReceiveAsync(CancellationToken ct = default);
     Task WaitForOpenAsync(CancellationToken ct = default);
+    Task FlushAsync(CancellationToken ct = default); // default: completes immediately
 }
 
 // Signaling (cloud or local) — implemented by SignalingClient
@@ -137,7 +155,7 @@ Every `ITransferChannel` message starts with a 1-byte type tag (`0x01`–`0x0B`)
 
 ## Signaling Server Endpoints
 
-- `GET /health` → `"ok"` (used by the desktop app's status indicator)
+- `GET /health` → `"ok"` (the deploy workflow checks it after each deploy. The desktop app does not poll it)
 - `WS /signaling` → SignalR hub
 
 Hub methods (client → server): `RegisterReceiver()→string`, `JoinAsSender(code)→bool`, `SendOffer(sdp)`, `SendAnswer(sdp)`, `SendIceCandidate(json)`
@@ -149,7 +167,7 @@ Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)
 Before committing, verify:
 
 1. `dotnet build Edzio.slnx` — 0 errors
-2. `dotnet test Edzio.slnx` — all tests pass (5 skipped tests are expected: WebRTC integration tests + diagnostic/loopback throughput benchmarks)
+2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 136 total, 132 passed, 4 skipped. Server 12 total, 12 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source.
 
 **Do NOT commit:**
 - `progress.md`
