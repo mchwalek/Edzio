@@ -1,5 +1,6 @@
 using Edzio.SignalingServer.Services;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -136,5 +137,38 @@ public class JoinAttemptLimiterTests
         sut.TryBeginAttempt("x");
 
         sut.TrackedKeyCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void TryBeginAttempt_LogsOneWarningPerLimitHit()
+    {
+        var logger = new CapturingLogger();
+        var sut = new JoinAttemptLimiter(Options.Create(new PairingRateLimitOptions()), _time, logger);
+
+        for (var i = 0; i < 15; i++)
+        {
+            sut.TryBeginAttempt("a");
+        }
+
+        logger.Levels.Should().ContainSingle().Which.Should().Be(LogLevel.Warning);
+    }
+
+    /// <summary>
+    /// Keeps the level of each log entry.
+    /// </summary>
+    private sealed class CapturingLogger : ILogger<JoinAttemptLimiter>
+    {
+        public List<LogLevel> Levels { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Levels.Add(logLevel);
     }
 }

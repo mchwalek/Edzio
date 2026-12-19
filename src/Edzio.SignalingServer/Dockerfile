@@ -9,5 +9,7 @@ RUN dotnet publish src/Edzio.SignalingServer/Edzio.SignalingServer.csproj -c Rel
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
+# Use the rightmost X-Forwarded-For entry as the client IP. The Azure Container Apps ingress sets that entry.
+ENV ASPNETCORE_FORWARDEDHEADERS_ENABLED=true
 EXPOSE 8080
 ENTRYPOINT ["dotnet", "Edzio.SignalingServer.dll"]

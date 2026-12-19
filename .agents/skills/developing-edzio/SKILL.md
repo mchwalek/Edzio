@@ -27,8 +27,8 @@ Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platf
 | `InstantReceiveService` | `Core/Transfer/` | Always-on `LanDirectListener` accept loop. Runs the Offer/OfferResponse handshake (`InstantSendHandshake`), raises `IncomingOffer`. One inbound transfer at a time; other offers are auto-declined. |
 | `IncomingTransferCoordinator` | `Desktop/Services/` | Singleton started from `AppShell`. Shows the Accept/Decline prompt and runs `TransferSession.ReceiveAsync`. |
 | `IEdzioLogger` | `Core/Logging/` | `Info`/`Warn` logging seam for Core. Desktop adapter: `EdzioComponentLogger(component)` → `EdzioLog`. `LanDirect`/`LanDirectListener` still take `Action<string>`. |
-| `SignalingHub` | `SignalingServer/Hubs/` | SignalR hub. Manages pairing codes and ICE relay. Stateless (no DB). |
-| `PairingCodeService` | `SignalingServer/Services/` | Thread-safe 6-char code generation + matching. Codes expire after 10 minutes. |
+| `SignalingHub` | `SignalingServer/Hubs/` | SignalR hub. Manages pairing codes and ICE relay. Stateless (no DB). `JoinAsSender` asks `JoinAttemptLimiter` first. After 10 wrong codes from one client IP in 1 minute, it throws `HubException(TooManyAttemptsMessage)` and does not check the code. `ClientKeyResolver` makes the IP key. |
+| `PairingCodeService` | `SignalingServer/Services/` | Thread-safe 6-char code generation + matching. Codes expire after 10 minutes. `JoinAttemptLimiter` (same folder) limits wrong codes per client IP. The `PairingRateLimit` config section sets the limit and the window. The Docker image sets `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`. The client IP is then the rightmost `X-Forwarded-For` entry, which the Azure Container Apps ingress sets. |
 | `SignalingConnectionManager` | `Core/Signaling/` | Connects `ISignalingClient` eagerly and retries every 10 s while down. Desktop wrapper: `ConnectionStatusViewModel` drives the connection status bar. |
 
 ## Wire Protocol
@@ -88,7 +88,7 @@ Tapping a nearby peer in `SendViewModel` connects with `LanDirect.TryConnectAsyn
 
 ## Signaling Server Changes
 
-The server is stateless — all session state lives in `PairingCodeService` (in-memory, singleton). If you add a new hub method:
+The server is stateless — all session state lives in in-memory singletons (`PairingCodeService`, `JoinAttemptLimiter`). If you add a new hub method:
 - Client → server: add method to `SignalingHub`
 - Server → client: use `Clients.Client(id).SendAsync("EventName", payload)` and add a corresponding `.On<T>` handler in `SignalingClient`
 - Add constants to `SignalingMessages.cs` to avoid magic strings
