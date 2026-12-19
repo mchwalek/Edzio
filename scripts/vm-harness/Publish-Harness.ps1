@@ -10,8 +10,9 @@ Steps:
 4. Copies the guest scripts that exist to C:\Users\vboxuser\EdzioHarness\.
 5. With -CliDir: copies the whole CLI publish folder to
    %LOCALAPPDATA%\EdzioHarness\cli and to C:\Users\vboxuser\EdzioHarness\cli.
-Steps 3 to 5 need $env:VM_PASS. With -WhatIf the script prints the steps and
-runs nothing.
+Steps 3 to 5 need $env:VM_PASS. The script checks it first, before the
+publish. The publish step runs without VM_PASS in its environment. With
+-WhatIf the script prints the steps and runs nothing.
 .PARAMETER SkipPublish
 Uses the exe from the last publish. Does not run publish-desktop.ps1.
 .PARAMETER CliDir
@@ -53,12 +54,18 @@ if ($PSBoundParameters.ContainsKey('CliDir') -and -not (Test-Path -LiteralPath $
     throw ('The CLI folder does not exist: {0}' -f $CliDir)
 }
 
+# Fail fast: the guest steps need the password, and the publish takes minutes.
+if (-not $WhatIf) { Assert-VmPassword }
+
 if ($SkipPublish) {
     Write-Output '[publish] skip publish-desktop.ps1 (-SkipPublish)'
 }
 else {
-    Write-Step ('run {0} -SkipTests' -f $publishScript)
-    if (-not $WhatIf) { & $publishScript -SkipTests }
+    Write-Step ('run {0} -SkipTests (without VM_PASS in its environment)' -f $publishScript)
+    if (-not $WhatIf) {
+        # dotnet, MSBuild nodes and the compiler server can outlive this script. They must not get the password.
+        Invoke-WithoutVmPassword { & $publishScript -SkipTests }
+    }
 }
 
 if (-not $WhatIf -and -not (Test-Path -LiteralPath $publishedExe -PathType Leaf)) {
@@ -73,8 +80,6 @@ if (-not $WhatIf) {
     New-Item -ItemType Directory -Path (Split-Path -Parent $HostExePath) -Force | Out-Null
     Copy-Item -LiteralPath $publishedExe -Destination $HostExePath -Force
 }
-
-if (-not $WhatIf) { Assert-VmPassword }
 
 Write-Step 'stop Edzio.Desktop.exe in the guest (taskkill /IM Edzio.Desktop.exe /F)'
 if (-not $WhatIf) {
@@ -103,7 +108,8 @@ if ($PSBoundParameters.ContainsKey('CliDir')) {
     if (-not $WhatIf) {
         if (Test-Path -LiteralPath $HostCliDir) { Remove-Item -LiteralPath $HostCliDir -Recurse -Force }
         New-Item -ItemType Directory -Path $HostCliDir -Force | Out-Null
-        Copy-Item -Path (Join-Path $cliFull '*') -Destination $HostCliDir -Recurse -Force
+        # -LiteralPath: a folder name with [ or ] must not act as a wildcard.
+        Get-ChildItem -LiteralPath $cliFull | Copy-Item -Destination $HostCliDir -Recurse -Force
     }
 
     Write-Step ('replace the guest folder {0} with the contents of {1}' -f $GuestCliDir, $cliFull)

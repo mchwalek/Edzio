@@ -33,17 +33,19 @@ function Write-Step {
     else { Write-Output ('[start] {0}' -f $Text) }
 }
 
+$useVm = ($Target -eq 'Vm' -or $Target -eq 'Both')
+if ($useVm -and -not $WhatIf) { Assert-VmPassword }
+
 if ($Target -eq 'Host' -or $Target -eq 'Both') {
-    Write-Step ('start {0} on the host and wait for its window' -f $HostExePath)
+    Write-Step ('start {0} on the host (without VM_PASS in its environment) and wait for its window' -f $HostExePath)
     if (-not $WhatIf) {
         Import-Module (Join-Path $here 'EdzioUia.psm1') -Force
-        $process = Start-EdzioApp -ExePath $HostExePath
+        $process = Invoke-WithoutVmPassword { Start-EdzioApp -ExePath $HostExePath }
         Write-Output ('[start] host app runs (process {0})' -f $process.Id)
     }
 }
 
-if ($Target -eq 'Vm' -or $Target -eq 'Both') {
-    if (-not $WhatIf) { Assert-VmPassword }
+if ($useVm) {
     Write-Step 'stop Edzio.Desktop.exe in the guest'
     if (-not $WhatIf) { Stop-GuestEdzioApp }
     Write-Step ('start {0} in the guest user session (scheduled task EdzioHarnessApp)' -f $GuestExePath)

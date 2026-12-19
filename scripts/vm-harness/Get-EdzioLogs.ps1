@@ -7,8 +7,9 @@ guest user to <OutDir>\vm\. With -Since the script also writes host-run.log
 and vm-run.log: the log text from the first launch header at or after Since
 to the end. The desktop app and the transfer CLI both write launch headers.
 With -Redact it masks public IP addresses in every file that it writes.
-The VM copy needs $env:VM_PASS. With -WhatIf the script prints the steps and
-runs nothing.
+The VM copy needs $env:VM_PASS. When the VM copy fails, the script prints
+FAILED, still does the -Since and -Redact steps for the files that exist, and
+exits with code 1. With -WhatIf the script prints the steps and runs nothing.
 .PARAMETER OutDir
 The output folder. The script creates it when it does not exist.
 .PARAMETER Since
@@ -75,11 +76,20 @@ function Write-RunLog {
     Write-Output ('[logs] wrote {0}' -f $path)
 }
 
+$failed = 0
+
 Write-Step ('copy {0} to {1}' -f $HostLogDir, $hostOut)
 if (-not $WhatIf) {
     New-Item -ItemType Directory -Path $hostOut -Force | Out-Null
     if (Test-Path -LiteralPath $HostLogDir) {
-        Copy-Item -Path (Join-Path $HostLogDir '*') -Destination $hostOut -Recurse -Force
+        # A partial host copy must still go through -Redact.
+        try {
+            Get-ChildItem -LiteralPath $HostLogDir | Copy-Item -Destination $hostOut -Recurse -Force
+        }
+        catch {
+            $failed++
+            Write-Output ('[logs] FAILED host log copy: {0}' -f $_.Exception.Message)
+        }
     }
     else {
         Write-Output ('[logs] WARNING the host log folder does not exist: {0}' -f $HostLogDir)
@@ -88,14 +98,21 @@ if (-not $WhatIf) {
 
 Write-Step ('copy the guest folder {0} to {1}' -f $GuestLogDir, $vmOut)
 if (-not $WhatIf) {
-    Assert-VmPassword
     New-Item -ItemType Directory -Path $vmOut -Force | Out-Null
-    Copy-FromGuest -GuestPath $GuestLogDir -HostDirectory $vmOut -Recurse
-    # copyfrom can put the folder itself below the target. Move its files up to <OutDir>\vm.
-    $nested = Join-Path $vmOut (Split-Path -Leaf $GuestLogDir)
-    if (Test-Path -LiteralPath $nested -PathType Container) {
-        Get-ChildItem -LiteralPath $nested | Move-Item -Destination $vmOut -Force
-        Remove-Item -LiteralPath $nested -Recurse -Force
+    # A failed VM copy must not stop the script: -Redact must still mask the host logs.
+    try {
+        Assert-VmPassword
+        Copy-FromGuest -GuestPath $GuestLogDir -HostDirectory $vmOut -Recurse
+        # copyfrom can put the folder itself below the target. Move its files up to <OutDir>\vm.
+        $nested = Join-Path $vmOut (Split-Path -Leaf $GuestLogDir)
+        if (Test-Path -LiteralPath $nested -PathType Container) {
+            Get-ChildItem -LiteralPath $nested | Move-Item -Destination $vmOut -Force
+            Remove-Item -LiteralPath $nested -Recurse -Force
+        }
+    }
+    catch {
+        $failed++
+        Write-Output ('[logs] FAILED VM log copy: {0}' -f $_.Exception.Message)
     }
 }
 
@@ -122,3 +139,5 @@ if ($Redact) {
         Write-Output ('[logs] masked {0} files' -f $written.Count)
     }
 }
+
+if ($failed -gt 0) { exit 1 }

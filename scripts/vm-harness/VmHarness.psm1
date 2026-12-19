@@ -4,6 +4,10 @@
 # The VM password comes only from $env:VM_PASS. The module gives it to
 # VBoxManage on stdin (--passwordfile stdin). It never writes the password to
 # the console, to a file, to an argument list or to an error message.
+# The module sends the password as UTF-8. VBoxManage reads redirected stdin as
+# raw bytes and IPRT uses UTF-8 strings.
+# Child processes that do not need the password must not inherit it. Use
+# Invoke-WithoutVmPassword to start them.
 
 Set-StrictMode -Version 2.0
 
@@ -56,6 +60,32 @@ function Assert-VmPassword {
 
     if ([string]::IsNullOrEmpty($env:VM_PASS)) {
         throw "VM_PASS is not set. Run the harness through OpenChamber's secret tool (env var VM_PASS)."
+    }
+}
+
+function Invoke-WithoutVmPassword {
+    <#
+    .SYNOPSIS
+    Runs a script block with $env:VM_PASS removed, then puts it back.
+    .DESCRIPTION
+    Child processes that the script block starts (dotnet, the desktop app, the
+    transfer CLI) do not inherit the password. The function puts the value back
+    also when the script block throws.
+    .EXAMPLE
+    Invoke-WithoutVmPassword { & .\scripts\publish-desktop.ps1 -SkipTests }
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)][scriptblock]$ScriptBlock
+    )
+
+    $saved = $env:VM_PASS
+    Remove-Item -Path 'env:VM_PASS' -ErrorAction SilentlyContinue
+    try {
+        & $ScriptBlock
+    }
+    finally {
+        if (-not [string]::IsNullOrEmpty($saved)) { $env:VM_PASS = $saved }
     }
 }
 
@@ -127,19 +157,26 @@ function Invoke-VBoxManageProcess {
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    # VBoxManage gets the password on stdin only. It does not get it in its environment.
+    $psi.EnvironmentVariables.Remove('VM_PASS')
 
     $process = [System.Diagnostics.Process]::Start($psi)
     try {
         # Read both streams at the same time, so that a full pipe cannot block the child.
         $stdOutTask = $process.StandardOutput.ReadToEndAsync()
         $stdErrTask = $process.StandardError.ReadToEndAsync()
-        if (-not [string]::IsNullOrEmpty($Password)) {
-            # VBoxManage reads stdin to the end and keeps the text before the first control character.
-            $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Password + "`n")
-            $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-            $process.StandardInput.BaseStream.Flush()
+        try {
+            if (-not [string]::IsNullOrEmpty($Password)) {
+                # VBoxManage reads stdin to the end and keeps the text before the first control character.
+                $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Password + "`n")
+                $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                $process.StandardInput.BaseStream.Flush()
+            }
+            $process.StandardInput.Close()
         }
-        $process.StandardInput.Close()
+        catch [System.IO.IOException] {
+            # VBoxManage exited before it read stdin. Its exit code and stderr tell why.
+        }
         $process.WaitForExit()
         return [pscustomobject]@{
             ExitCode = $process.ExitCode
@@ -426,7 +463,12 @@ function Get-VmInfo {
 function Get-VmNicState {
     <#
     .SYNOPSIS
-    Returns { Mode; BridgeAdapter } of the VM NIC 1.
+    Returns { Mode; BridgeAdapter; CableConnected; VmState } of the VM NIC 1.
+    .DESCRIPTION
+    Mode is nic1 (for example "bridged" or "nat"), BridgeAdapter is
+    bridgeadapter1, CableConnected is cableconnected1 ("on" or "off") and
+    VmState is VMState (for example "running" or "poweroff"). A value that the
+    VM info does not have is $null.
     .EXAMPLE
     (Get-VmNicState).Mode
     #>
@@ -434,16 +476,36 @@ function Get-VmNicState {
     param()
 
     $info = Get-VmInfo
-    $adapter = $null
-    if ($info.ContainsKey('bridgeadapter1')) { $adapter = $info['bridgeadapter1'] }
-    $mode = $null
-    if ($info.ContainsKey('nic1')) { $mode = $info['nic1'] }
-    return [pscustomobject]@{ Mode = $mode; BridgeAdapter = $adapter }
+    $values = @{}
+    foreach ($key in @('nic1', 'bridgeadapter1', 'cableconnected1', 'VMState')) {
+        $values[$key] = $null
+        if ($info.ContainsKey($key)) { $values[$key] = $info[$key] }
+    }
+    return [pscustomobject]@{
+        Mode           = $values['nic1']
+        BridgeAdapter  = $values['bridgeadapter1']
+        CableConnected = $values['cableconnected1']
+        VmState        = $values['VMState']
+    }
 }
 
 function Get-NicStatePath {
-    # The file that keeps the bridged adapter while the NIC is NAT.
+    <#
+    .SYNOPSIS
+    Returns the path of the file that keeps the bridged adapter while the NIC is NAT.
+    .EXAMPLE
+    Test-Path (Get-NicStatePath)
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
     return (Join-Path $env:LOCALAPPDATA 'EdzioHarness\nic-state.json')
+}
+
+function Test-VmStopped {
+    # Returns $true when the VM state lets modifyvm change the NIC (controlvm cannot).
+    param($State)
+    return ($State.VmState -eq 'poweroff' -or $State.VmState -eq 'aborted')
 }
 
 function Reset-VmLink {
@@ -494,9 +556,15 @@ function Restore-VmNic {
     Switches the VM NIC 1 back to the bridged adapter that Set-VmNicNat saved.
     .DESCRIPTION
     Reads %LOCALAPPDATA%\EdzioHarness\nic-state.json, switches to bridged,
-    waits for a bridged address and deletes the file. Does nothing when the NIC
-    is bridged and the file does not exist. Throws when the NIC is not bridged
-    and the file does not exist.
+    waits for a bridged address and deletes the file.
+    When the NIC is bridged with the right adapter but the cable is off (for
+    example after a crash during a link toggle), the function sets the link on
+    and waits for a bridged address.
+    When the VM is powered off, the function uses modifyvm and does not wait
+    for an address.
+    When the NIC is bridged and the file does not exist, the function only
+    makes sure that the cable is on. Throws when the NIC is not bridged and the
+    file does not exist.
     .EXAMPLE
     Restore-VmNic
     #>
@@ -507,25 +575,45 @@ function Restore-VmNic {
 
     $statePath = Get-NicStatePath
     $current = Get-VmNicState
-    if (-not (Test-Path -LiteralPath $statePath)) {
-        if ($current.Mode -eq 'bridged') { return }
+    $hasFile = Test-Path -LiteralPath $statePath
+    if ($hasFile) {
+        $saved = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        $adapter = [string]$saved.BridgeAdapter
+        if ([string]::IsNullOrEmpty($adapter)) {
+            throw ('{0} has no BridgeAdapter value.' -f $statePath)
+        }
+    }
+    elseif ($current.Mode -eq 'bridged') {
+        $adapter = [string]$current.BridgeAdapter
+    }
+    else {
         throw ('NIC 1 is "{0}" and {1} does not exist. Run: VBoxManage controlvm {2} nic1 bridged "<host adapter name>"' -f $current.Mode, $statePath, $script:VmName)
     }
 
-    $saved = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-    $adapter = [string]$saved.BridgeAdapter
-    if ([string]::IsNullOrEmpty($adapter)) {
-        throw ('{0} has no BridgeAdapter value.' -f $statePath)
+    $rightAdapter = ($current.Mode -eq 'bridged' -and $current.BridgeAdapter -eq $adapter)
+    $cableOff = ($current.CableConnected -eq 'off')
+
+    if (Test-VmStopped $current) {
+        if (-not $rightAdapter) {
+            Invoke-VBoxManage -Arguments @('modifyvm', $script:VmName, '--nic1', 'bridged', '--bridgeadapter1', $adapter, '--cableconnected1', 'on') | Out-Null
+        }
+        elseif ($cableOff) {
+            Invoke-VBoxManage -Arguments @('modifyvm', $script:VmName, '--cableconnected1', 'on') | Out-Null
+        }
     }
-    if ($current.Mode -eq 'bridged' -and $current.BridgeAdapter -eq $adapter) {
-        Remove-Item -LiteralPath $statePath -Force
-        return
+    elseif ($rightAdapter) {
+        if ($cableOff) {
+            Invoke-VBoxManage -Arguments @('controlvm', $script:VmName, 'setlinkstate1', 'on') | Out-Null
+            Get-VmIPv4 -ExpectBridged -TimeoutSec $TimeoutSec | Out-Null
+        }
+    }
+    else {
+        Invoke-VBoxManage -Arguments @('controlvm', $script:VmName, 'nic1', 'bridged', $adapter) | Out-Null
+        Reset-VmLink
+        Get-VmIPv4 -ExpectBridged -TimeoutSec $TimeoutSec | Out-Null
     }
 
-    Invoke-VBoxManage -Arguments @('controlvm', $script:VmName, 'nic1', 'bridged', $adapter) | Out-Null
-    Reset-VmLink
-    Get-VmIPv4 -ExpectBridged -TimeoutSec $TimeoutSec | Out-Null
-    Remove-Item -LiteralPath $statePath -Force
+    if ($hasFile) { Remove-Item -LiteralPath $statePath -Force }
 }
 
 function Get-GuestFailureText {
@@ -543,6 +631,9 @@ function Start-GuestInteractive {
     "guestcontrol run" starts programs in a hidden session. This function
     creates a scheduled task with /IT, runs it and deletes it. The task then
     runs on the visible guest desktop. schtasks limits /TR to 261 characters.
+    The task has no /SD, so the guest date format does not matter. schtasks
+    then warns that the start time is in the past and still exits with 0. The
+    trigger never fires: the function starts the task with /Run.
     .EXAMPLE
     Start-GuestInteractive -CommandLine C:\Users\vboxuser\Desktop\Edzio.Desktop.exe -TaskName EdzioHarnessApp
     #>
@@ -557,7 +648,8 @@ function Start-GuestInteractive {
     }
 
     $create = Invoke-GuestProcess -Exe $script:GuestSchtasks -Arguments @(
-        '/Create', '/TN', $TaskName, '/TR', $CommandLine, '/SC', 'ONCE', '/ST', '00:00', '/SD', '01/01/2099', '/IT', '/F')
+        '/Create', '/TN', $TaskName, '/TR', $CommandLine, '/SC', 'ONCE', '/ST', '00:00', '/IT', '/F')
+    # Only the exit code counts. The "start time is earlier" warning on stdout or stderr is expected.
     if ($create.ExitCode -ne 0) {
         throw ('schtasks /Create for task "{0}" failed (exit {1}): {2}' -f $TaskName, $create.ExitCode, (Get-GuestFailureText $create))
     }
@@ -589,6 +681,7 @@ function Stop-GuestEdzioApp {
     [CmdletBinding()]
     param()
 
+    # Ruling (lead, Task 4 review M6): stopping by image name is accepted, because the VM is dedicated to the harness.
     $result = Invoke-GuestProcess -Exe $script:GuestTaskkill -Arguments @('/IM', 'Edzio.Desktop.exe', '/F') -TimeoutSec 30
     if ($result.ExitCode -eq 0) { return }
     $text = Get-GuestFailureText $result
@@ -688,6 +781,7 @@ public static extern bool SetProcessDPIAware();
 Export-ModuleMember -Function @(
     'Get-VBoxManagePath',
     'Assert-VmPassword',
+    'Invoke-WithoutVmPassword',
     'ConvertTo-ProcessArgumentString',
     'Invoke-VBoxManage',
     'Invoke-GuestProcess',
@@ -700,6 +794,7 @@ Export-ModuleMember -Function @(
     'ConvertFrom-VmInfo',
     'Get-VmInfo',
     'Get-VmNicState',
+    'Get-NicStatePath',
     'Set-VmNicNat',
     'Restore-VmNic',
     'Start-GuestInteractive',

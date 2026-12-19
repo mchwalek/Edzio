@@ -94,6 +94,33 @@ Describe 'Assert-VmPassword' {
     }
 }
 
+Describe 'Invoke-WithoutVmPassword' {
+    $saved = $env:VM_PASS
+    try {
+        It 'removes VM_PASS inside the block and puts it back after' {
+            $env:VM_PASS = 's3cr3t-test'
+            $inside = Invoke-WithoutVmPassword { [string]$env:VM_PASS }
+            $inside | Should Be ''
+            $env:VM_PASS | Should Be 's3cr3t-test'
+        }
+
+        It 'puts VM_PASS back when the block throws' {
+            $env:VM_PASS = 's3cr3t-test'
+            { Invoke-WithoutVmPassword { throw 'boom' } } | Should Throw 'boom'
+            $env:VM_PASS | Should Be 's3cr3t-test'
+        }
+
+        It 'does not give VM_PASS to a child process started in the block' {
+            $env:VM_PASS = 's3cr3t-test'
+            $childValue = Invoke-WithoutVmPassword { & cmd.exe /c 'echo [%VM_PASS%]' }
+            $childValue | Should Be '[%VM_PASS%]'
+        }
+    }
+    finally {
+        $env:VM_PASS = $saved
+    }
+}
+
 Describe 'Invoke-VBoxManage password safety' {
     $saved = $env:VM_PASS
     try {
@@ -109,6 +136,24 @@ Describe 'Invoke-VBoxManage password safety' {
             $message | Should Not BeNullOrEmpty
             $message | Should Match '^VBoxManage guestcontrol EdzioNoSuchVm-7f3a failed \(exit \d+\)'
             $message.Contains('s3cr3t-test') | Should Be $false
+        }
+
+        It 'does not give VM_PASS to the VBoxManage process environment' {
+            # A copy of cmd.exe named VBoxManage.exe prints the variable as the child sees it.
+            $fakeDir = Join-Path $TestDrive 'fakevbox'
+            New-Item -ItemType Directory -Path $fakeDir -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe') -Destination (Join-Path $fakeDir 'VBoxManage.exe')
+            $savedVbox = $env:VBOX_MSI_INSTALL_PATH
+            $env:VBOX_MSI_INSTALL_PATH = $fakeDir
+            $env:VM_PASS = 's3cr3t-test'
+            try {
+                $result = Invoke-VBoxManage -Arguments @('/c', 'echo [%VM_PASS%]')
+            }
+            finally {
+                $env:VBOX_MSI_INSTALL_PATH = $savedVbox
+            }
+            $result.StdOut.Trim() | Should Be '[%VM_PASS%]'
+            $env:VM_PASS | Should Be 's3cr3t-test'
         }
 
         It 'masks the password when the child writes it to stderr' {
@@ -288,6 +333,72 @@ Describe 'NIC switching' {
             Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 0 -Exactly -ParameterFilter { $Arguments[0] -eq 'controlvm' }
         }
 
+        It 'Get-VmNicState reads cableconnected1 and VMState' {
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = "VMState=`"running`"`r`nnic1=`"bridged`"`r`ncableconnected1=`"off`""; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'showvminfo' }
+            $state = Get-VmNicState
+            $state.CableConnected | Should Be 'off'
+            $state.VmState | Should Be 'running'
+        }
+
+        It 'Restore-VmNic sets the link on and waits when the NIC is bridged with the cable off and no state file exists' {
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = "VMState=`"running`"`r`nnic1=`"bridged`"`r`nbridgeadapter1=`"Intel(R) Wi-Fi 6E AX211 160MHz`"`r`ncableconnected1=`"off`""; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'showvminfo' }
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'controlvm' }
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = 'Value: 192.168.1.21'; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'guestproperty' }
+
+            Restore-VmNic
+
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'controlvm Win10 setlinkstate1 on' }
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 0 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'controlvm Win10 setlinkstate1 off' }
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 0 -Exactly -ParameterFilter { $Arguments[0] -eq 'controlvm' -and $Arguments[2] -eq 'nic1' }
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -ParameterFilter { $Arguments[0] -eq 'guestproperty' }
+        }
+
+        It 'Restore-VmNic sets the link on and deletes the state file when the adapter is right but the cable is off' {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $statePath) -Force | Out-Null
+            Set-Content -LiteralPath $statePath -Value '{ "Mode": "bridged", "BridgeAdapter": "Intel(R) Wi-Fi 6E AX211 160MHz" }'
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = "VMState=`"running`"`r`nnic1=`"bridged`"`r`nbridgeadapter1=`"Intel(R) Wi-Fi 6E AX211 160MHz`"`r`ncableconnected1=`"off`""; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'showvminfo' }
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'controlvm' }
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = 'Value: 192.168.1.21'; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'guestproperty' }
+
+            Restore-VmNic
+
+            Test-Path $statePath | Should Be $false
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'controlvm Win10 setlinkstate1 on' }
+        }
+
+        It 'Restore-VmNic uses modifyvm and does not wait when the VM is powered off' {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $statePath) -Force | Out-Null
+            Set-Content -LiteralPath $statePath -Value '{ "Mode": "bridged", "BridgeAdapter": "Intel(R) Wi-Fi 6E AX211 160MHz" }'
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = "VMState=`"poweroff`"`r`nnic1=`"nat`"`r`ncableconnected1=`"on`""; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -eq 'showvminfo' }
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+            } -ParameterFilter { $Arguments[0] -ne 'showvminfo' }
+
+            Restore-VmNic
+
+            Test-Path $statePath | Should Be $false
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
+                ($Arguments -join '|') -eq 'modifyvm|Win10|--nic1|bridged|--bridgeadapter1|Intel(R) Wi-Fi 6E AX211 160MHz|--cableconnected1|on'
+            }
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 0 -Exactly -ParameterFilter { $Arguments[0] -eq 'controlvm' -or $Arguments[0] -eq 'guestproperty' }
+        }
+
         It 'Restore-VmNic throws when the NIC is NAT and no state file exists' {
             Mock -ModuleName VmHarness Invoke-VBoxManage {
                 [pscustomobject]@{ ExitCode = 0; StdOut = 'nic1="nat"'; StdErr = '' }
@@ -316,7 +427,10 @@ Describe 'Start-GuestInteractive' {
         Start-GuestInteractive -CommandLine 'C:\Users\vboxuser\Desktop\Edzio.Desktop.exe' -TaskName 'EdzioTest'
         Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
             $s = $Arguments -join '|'
-            $s.Contains('|--|C:\Windows\System32\schtasks.exe|/Create|/TN|EdzioTest|/TR|C:\Users\vboxuser\Desktop\Edzio.Desktop.exe|/SC|ONCE|/ST|00:00|/SD|01/01/2099|/IT|/F')
+            $s.Contains('|--|C:\Windows\System32\schtasks.exe|/Create|/TN|EdzioTest|/TR|C:\Users\vboxuser\Desktop\Edzio.Desktop.exe|/SC|ONCE|/ST|00:00|/IT|/F')
+        }
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 0 -Exactly -ParameterFilter {
+            ($Arguments -join '|').Contains('|/SD|')
         }
         Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
             ($Arguments -join '|').EndsWith('|/Run|/TN|EdzioTest')
@@ -324,6 +438,13 @@ Describe 'Start-GuestInteractive' {
         Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
             ($Arguments -join '|').EndsWith('|/Delete|/TN|EdzioTest|/F')
         }
+    }
+
+    It 'accepts the "start time is earlier" warning when schtasks exits with 0' {
+        Mock -ModuleName VmHarness Invoke-VBoxManage {
+            [pscustomobject]@{ ExitCode = 0; StdOut = 'SUCCESS: The scheduled task "EdzioTest" has successfully been created.'; StdErr = 'WARNING: Task may not run because /ST is earlier than current time.' }
+        }
+        { Start-GuestInteractive -CommandLine 'C:\a.exe' -TaskName 'EdzioTest' } | Should Not Throw
     }
 
     It 'throws with the schtasks output when the create step fails' {
