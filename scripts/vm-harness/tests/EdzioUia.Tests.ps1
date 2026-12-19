@@ -48,6 +48,13 @@ Describe 'Save-EdzioCrashEvidence' {
         Test-Path -LiteralPath (Join-Path $newDir 'Report.wer') | Should Be $true
     }
 
+    It 'writes a "copy failed" line when a report cannot be copied' {
+        Mock -ModuleName EdzioUia Copy-Item { throw 'access denied (test)' }
+        $path3 = Save-EdzioCrashEvidence -Since $since -OutDir (Join-Path $TestDrive 'out3') -WerRoot @($root)
+        $text = [System.IO.File]::ReadAllText((Join-Path $path3 'events.txt'))
+        $text | Should Match 'copy failed: access denied \(test\)'
+    }
+
     It 'writes "none found" when there is no report and no event' {
         Mock -ModuleName EdzioUia Get-WinEvent { }
         $empty = Join-Path $TestDrive 'empty'
