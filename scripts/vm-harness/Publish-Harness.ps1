@@ -4,6 +4,8 @@ Publishes the desktop app and copies it and the harness scripts to the host harn
 .DESCRIPTION
 Steps:
 1. Runs scripts/publish-desktop.ps1 -SkipTests (not with -SkipPublish).
+   Then, without -CliDir, it publishes tools/Edzio.TransferCli to
+   %LOCALAPPDATA%\EdzioHarness\cli-publish and uses that folder as -CliDir.
 2. Stops the host harness app and copies the exe to
    %LOCALAPPDATA%\EdzioHarness\app\Edzio.Desktop.exe.
 3. Stops the guest app and copies the exe to the guest desktop.
@@ -16,7 +18,8 @@ publish. The publish step runs without VM_PASS in its environment. With
 .PARAMETER SkipPublish
 Uses the exe from the last publish. Does not run publish-desktop.ps1.
 .PARAMETER CliDir
-The publish folder of tools/Edzio.TransferCli.
+The publish folder of tools/Edzio.TransferCli. Without -SkipPublish, the
+script publishes the CLI itself when this parameter is not set.
 .PARAMETER WhatIf
 Prints the steps. Runs no step.
 .EXAMPLE
@@ -38,7 +41,7 @@ Import-Module (Join-Path $here 'VmHarness.psm1') -Force
 Import-Module (Join-Path $here 'EdzioUia.psm1') -Force
 
 # Scripts that run in the guest. The script copies the ones that exist.
-$GuestScripts = @('HarnessCore.psm1', 'EdzioUia.psm1', 'Invoke-GuestUia.ps1')
+$GuestScripts = @('HarnessCore.psm1', 'EdzioUia.psm1', 'ScenarioCore.psm1', 'Invoke-GuestUia.ps1')
 
 $publishScript = Join-Path $repoRoot 'scripts\publish-desktop.ps1'
 $publishedExe = Join-Path $repoRoot 'src\Edzio.Desktop\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish\Edzio.Desktop.exe'
@@ -65,6 +68,25 @@ else {
     if (-not $WhatIf) {
         # dotnet, MSBuild nodes and the compiler server can outlive this script. They must not get the password.
         Invoke-WithoutVmPassword { & $publishScript -SkipTests }
+    }
+
+    # Publish the transfer CLI too. An explicit -CliDir replaces this folder.
+    $cliProject = Join-Path $repoRoot 'tools\Edzio.TransferCli\Edzio.TransferCli.csproj'
+    $cliPublishDir = Join-Path $HostHarnessDir 'cli-publish'
+    if ($PSBoundParameters.ContainsKey('CliDir')) {
+        Write-Output ('[publish] skip the CLI publish (-CliDir {0})' -f $CliDir)
+    }
+    else {
+        Write-Step ('run dotnet publish {0} -c Release -r win-x64 --self-contained false -o {1} (without VM_PASS in its environment)' -f $cliProject, $cliPublishDir)
+        if (-not $WhatIf) {
+            if (Test-Path -LiteralPath $cliPublishDir) { Remove-Item -LiteralPath $cliPublishDir -Recurse -Force }
+            Invoke-WithoutVmPassword {
+                & dotnet publish $cliProject -c Release -r win-x64 --self-contained false -o $cliPublishDir
+                if ($LASTEXITCODE -ne 0) { throw ('dotnet publish of Edzio.TransferCli failed (exit {0}).' -f $LASTEXITCODE) }
+            }
+        }
+        $CliDir = $cliPublishDir
+        $PSBoundParameters['CliDir'] = $cliPublishDir
     }
 }
 
@@ -102,7 +124,9 @@ if ($scriptPaths.Count -gt 0) {
 }
 
 if ($PSBoundParameters.ContainsKey('CliDir')) {
-    $cliFull = (Resolve-Path -LiteralPath $CliDir).ProviderPath
+    # With -WhatIf the CLI publish did not run, so the folder can be missing.
+    $cliFull = $CliDir
+    if (Test-Path -LiteralPath $CliDir) { $cliFull = (Resolve-Path -LiteralPath $CliDir).ProviderPath }
 
     Write-Step ('replace {0} with the contents of {1}' -f $HostCliDir, $cliFull)
     if (-not $WhatIf) {
