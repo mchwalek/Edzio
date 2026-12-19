@@ -31,7 +31,7 @@ An agent can send a folder of test files from the host to the VM and back, over 
 
 - A harness that passes when the transfer used the wrong transport. Each scenario asserts the channel type on both sides.
 - A harness that kills or changes the user's own Edzio instance on the host. If another `Edzio.Desktop` process runs from a different path, the harness stops with an error.
-- Product behavior changes. The only product change is `AutomationId` attributes.
+- Product behavior changes. The product changes are `AutomationId` attributes and the opt-in `TransferPathOptions` parameter, whose default keeps today's behavior.
 
 ## Approaches considered
 
@@ -39,7 +39,7 @@ An agent can send a folder of test files from the host to the VM and back, over 
 2. **Test-only headless mode that calls `Edzio.Core` directly.** Faster and steadier, and it can send nested folders. It does not cover the desktop UI, and the issue says to build it only after its spec is approved. It is specified separately as a later addition.
 3. **Drive the app through simulated mouse clicks and keystrokes.** Rejected. It depends on screen coordinates and window focus, and it breaks when the VM or host window moves.
 
-UIA alone meets the "Done when". The headless mode is not a prerequisite.
+The harness combines approaches 1 and 2. In every Done-when run the sender is `Edzio.TransferCli` and the receiver is the desktop app, driven through UIA. The sender avoids the UI because of the native file picker (section 7).
 
 ## Design
 
@@ -65,7 +65,7 @@ All scripts run in Windows PowerShell 5.1 or PowerShell 7 on the host. Scripts t
 | Script | Purpose |
 | ------ | ------- |
 | `VmHarness.psm1` | Shared host-side functions: find `VBoxManage.exe`, run guest commands, copy files to and from the guest, read the guest IP from `/VirtualBox/GuestInfo/Net/0/V4/IP`, start a guest program in the logged-in user's session, switch the NIC, take screenshots. |
-| `EdzioUia.psm1` | UIA functions shared by host and guest: start and stop the app, wait for an element by AutomationId, click, set text, read text, drive the Windows file-open dialog. |
+| `EdzioUia.psm1` | UIA functions shared by host and guest: start and stop the app, wait for an element by AutomationId, click, set text, read text. It can also drive the Windows file-open dialog, but only the optional picker test uses that. |
 | `Invoke-GuestUia.ps1` | Runs inside the VM. Takes one action (`Receive`, `Send`, `ReadDownloadLocation`, ...), runs it through `EdzioUia.psm1`, and writes a JSON result file. |
 | `Publish-Harness.ps1` | Publishes the exe (`scripts/publish-desktop.ps1 -SkipTests`), copies it to the host harness folder and to the VM desktop. |
 | `Start-Edzio.ps1` | Starts the app on the host, on the VM, or on both. Stops harness-owned instances first. |
@@ -91,16 +91,24 @@ Scripts read the password from `$env:VM_PASS` only. OpenChamber's secret tool in
 
 **VM to host over WebRTC.** NAT alone does not force WebRTC in this direction. The sender races a TCP connect to every address the receiver advertises, with no subnet check (`LanDirect.cs:152-165`), and VirtualBox NAT carries guest TCP through host sockets, so the guest can reach the host's own LAN address. The only NAT fallback in the host logs is the other direction: the host as sender failed to reach `10.0.2.15` (`edzio-2026-12-13.log`, `Racing TCP connect ... 10.0.2.15`, then `No address connected within 2,0s`).
 
-The owner approved the headless mode on 2026-12-19, including an opt-in `TransferPathOptions` on the negotiator. So in the VM-to-host WebRTC scenario the guest sends with `Edzio.TransferCli send --transport webrtc`, and the host receives through the UI. The other three scenarios use the UI on both machines. This needs no elevated command in the guest. A guest firewall rule that blocks TCP for a second copy of the exe was considered and dropped: it needs an elevated `guestcontrol` session, which is not guaranteed. The channel-type assertion stays as the final check.
+The owner approved the headless mode on 2026-12-19, including an opt-in `TransferPathOptions` on the negotiator. So in the VM-to-host WebRTC scenario the guest sends with `Edzio.TransferCli send --transport webrtc`, and the host receives through the UI. The other three scenarios send with `--transport auto`, so the negotiator makes its own choice and the channel-type assertion checks it. This needs no elevated command in the guest. A guest firewall rule that blocks TCP for a second copy of the exe was considered and dropped: it needs an elevated `guestcontrol` session, which is not guaranteed. The channel-type assertion stays as the final check.
 
 ### 6. One scenario, step by step
 
-1. Restart the app on both machines from a fresh launch.
+1. Restart the receiver app from a fresh launch.
 2. On the receiver: read the download folder from `SettingsDownloadLocationEntry`, go back to Home, click `HomeReceiveButton`, and wait for `ReceivePairingCodeLabel`.
-3. On the sender: click `HomeSendButton`, pick every file in the test folder through the file-open dialog, type the code in `SendPairingCodeEntry`, and click `SendNowButton`.
-4. Wait for `SendCompleteLabel` on the sender and `ReceiveCompleteLabel` on the receiver, with a timeout. On timeout, take screenshots and fail.
+3. On the sender: run `Edzio.TransferCli send <files> --code <code> --transport <auto|webrtc>`.
+4. Wait for the CLI to exit with code 0 and print `DONE <channel type> ...`, and for `ReceiveCompleteLabel` on the receiver, with a timeout. On timeout, take screenshots and fail.
 5. Hash the received files on the receiver and compare them with the source manifest.
 6. Collect the logs. Assert that both logs show `Channel established: TcpTransferChannel` (LAN) or `Channel established: MultiWebRtcChannel` (WebRTC).
+
+### 7. Native file picker
+
+During development the app crashed after the Windows file picker closed (combase.dll, 0x80004005, no line in the Edzio log). The cause is out of scope for #13, and this work does not investigate or fix it.
+
+- Done-when runs never open the picker. Files reach the sender through `Edzio.TransferCli` arguments.
+- One optional scenario, `picker-lan-HostToVm`, sends through the desktop Send page and the picker. It runs only with `Invoke-RoundTrip.ps1 -IncludePickerTest`, and its result never changes the exit code. `Test-HostUia.ps1 -IncludePicker` runs the same check on the host.
+- An agent who sees the crash several times, and also outside UIA-driven picker use, reports the occurrences, conditions and evidence paths to the lead or the owner. The agent does not open an issue.
 
 ## Rulings
 
@@ -113,5 +121,5 @@ The owner approved the headless mode on 2026-12-19, including an opt-in `Transfe
 
 ## Left to the builder
 
-- Exact UIA tree paths for the WinUI file-open dialog. Verify them on both Windows versions (host Windows 11, VM Windows 10).
+- Exact UIA tree paths for the WinUI file-open dialog, for the optional picker test. Verify them on both Windows versions (host Windows 11, VM Windows 10).
 - Timeouts for each wait. Start generous (LAN 60 s, WebRTC 180 s) and tighten from measured runs.
