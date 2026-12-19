@@ -178,6 +178,71 @@ Describe 'Protect-LogText' {
     }
 }
 
+Describe 'Protect-LogText after JSON escapes and prefixes' {
+    # [char]92 is the backslash. It keeps escape text such as \n literal in this file.
+    $bs = [string][char]92
+    $global6 = '2a01:112f:4310:c700:cd04:f1fd:90ca:5f18'
+
+    It 'masks a public IPv4 in a JSON value' {
+        Protect-LogText -Text '{"ip":"178.43.239.81"}' | Should BeExactly '{"ip":"x.x.x.x"}'
+    }
+
+    It 'masks a global IPv6 in a JSON string' {
+        Protect-LogText -Text ('"' + $global6 + '"') | Should BeExactly '"x:x:x:x:x:x:x:x"'
+    }
+
+    It 'masks a public IPv4 after a \n escape' {
+        Protect-LogText -Text ('x' + $bs + 'n178.43.239.81') | Should BeExactly ('x' + $bs + 'nx.x.x.x')
+    }
+
+    It 'masks public addresses after \r, \t and \uXXXX escapes' {
+        $text = 'a' + $bs + 'r8.8.8.8 b' + $bs + 't' + $global6 + ' c' + $bs + 'u0022178.43.239.81' + $bs + 'u0022'
+        $expected = 'a' + $bs + 'rx.x.x.x b' + $bs + 'tx:x:x:x:x:x:x:x c' + $bs + 'u0022x.x.x.x' + $bs + 'u0022'
+        Protect-LogText -Text $text | Should BeExactly $expected
+    }
+
+    It 'masks a global IPv6 after a word: prefix' {
+        Protect-LogText -Text ('addr:' + $global6) | Should BeExactly 'addr:x:x:x:x:x:x:x:x'
+    }
+
+    It 'keeps a private IPv4 and masks a global IPv6 in a JSON array' {
+        $text = '["172.18.176.1","' + $global6 + '"]'
+        Protect-LogText -Text $text | Should BeExactly '["172.18.176.1","x:x:x:x:x:x:x:x"]'
+    }
+
+    It 'keeps the private IPv4 and masks the global IPv6 in a double-serialised JSON array' {
+        $text = '[' + $bs + '"172.18.176.1' + $bs + '",' + $bs + '"' + $global6 + $bs + '"]'
+        $expected = '[' + $bs + '"172.18.176.1' + $bs + '",' + $bs + '"x:x:x:x:x:x:x:x' + $bs + '"]'
+        Protect-LogText -Text $text | Should BeExactly $expected
+    }
+
+    It 'keeps timestamps, MACs, versions and ICE foundations' {
+        $text = 'mac aa:bb:cc:dd:ee:ff time 23:59:59.123 SIPSorcery 10.0.16 ver 10.0.19041.0 candidate:2370367150 1'
+        Protect-LogText -Text $text | Should BeExactly $text
+    }
+
+    It 'keeps IPv4 multicast' {
+        Protect-LogText -Text 'mdns 224.0.0.251 ssdp 239.255.255.250' |
+            Should BeExactly 'mdns 224.0.0.251 ssdp 239.255.255.250'
+    }
+}
+
+Describe 'New-TestFileSet with a relative folder' {
+    It 'writes the files under the current location' {
+        Push-Location $TestDrive
+        try {
+            $names = @(New-TestFileSet -Folder 'relset' -RunId 'rel')
+            $names.Count | Should Be 4
+            foreach ($name in $names) {
+                Test-Path -LiteralPath (Join-Path (Join-Path $TestDrive 'relset') $name) | Should Be $true
+            }
+        }
+        finally {
+            Pop-Location
+        }
+    }
+}
+
 Describe 'New-RunId' {
     It 'returns a timestamp plus 4 lowercase hex characters' {
         New-RunId | Should MatchExactly '^\d{8}-\d{6}-[0-9a-f]{4}$'

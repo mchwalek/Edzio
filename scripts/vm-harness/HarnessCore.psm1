@@ -23,6 +23,9 @@ function New-TestFileSet {
     if (-not (Test-Path -LiteralPath $Folder)) {
         New-Item -ItemType Directory -Path $Folder -Force | Out-Null
     }
+    # .NET resolves a relative path against the process directory, not $PWD.
+    # Use the full file system path.
+    $Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath
 
     $rng = New-Object System.Security.Cryptography.RNGCryptoServiceProvider
     try {
@@ -158,6 +161,8 @@ function Test-KeepIPv4 {
     if ($a -eq 172 -and $b -ge 16 -and $b -le 31) { return $true }
     if ($a -eq 192 -and $b -eq 168) { return $true }
     if ($a -eq 169 -and $b -eq 254) { return $true }
+    # Multicast 224.0.0.0/4, such as mDNS 224.0.0.251.
+    if ($a -ge 224 -and $a -le 239) { return $true }
     if (@($Octets | Where-Object { $_ -ne 0 }).Count -eq 0) { return $true }
     if (@($Octets | Where-Object { $_ -ne 255 }).Count -eq 0) { return $true }
     return $false
@@ -166,7 +171,7 @@ function Test-KeepIPv4 {
 function Protect-LogText {
     <#
     .SYNOPSIS
-    Masks public IPv4 and global IPv6 addresses. Keeps private, loopback and link-local addresses.
+    Masks public IPv4 and global IPv6 addresses. Keeps private, loopback, link-local and IPv4 multicast addresses.
     .EXAMPLE
     Protect-LogText -Text (Get-Content $log -Raw) | Set-Content $safeLog
     #>
@@ -176,9 +181,15 @@ function Protect-LogText {
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text
     )
 
+    # An address can start directly after a JSON escape: \n, \r, \t or \uXXXX.
+    # \x5C is the backslash character.
+    $afterEscape = '(?<=\x5C[nrt])|(?<=\x5Cu[0-9A-Fa-f]{4})'
+
     # IPv6 first. A candidate has hex groups and at least two colons.
-    # The lookbehind stops a match that starts inside a word, such as "candidate:123".
-    $ipv6Pattern = '(?<![0-9A-Za-z:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])'
+    # The candidate must not start inside a word. It can start after a "word:" prefix,
+    # such as "addr:2a01::1". TryParse rejects other text, such as "candidate:123".
+    $ipv6Start = '(?:' + $afterEscape + '|(?<=[A-Za-z]:)|(?<![0-9A-Za-z:.]))'
+    $ipv6Pattern = $ipv6Start + '(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])'
     $result = [regex]::Replace($Text, $ipv6Pattern, {
             param($match)
             $address = $null
@@ -196,7 +207,8 @@ function Protect-LogText {
         })
 
     # IPv4: four dotted numbers, not part of a longer dotted number or word.
-    $ipv4Pattern = '(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)'
+    $ipv4Start = '(?:' + $afterEscape + '|(?<![\w.]))'
+    $ipv4Pattern = $ipv4Start + '(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)'
     $result = [regex]::Replace($result, $ipv4Pattern, {
             param($match)
             $octets = @(1..4 | ForEach-Object { [int]$match.Groups[$_].Value })
