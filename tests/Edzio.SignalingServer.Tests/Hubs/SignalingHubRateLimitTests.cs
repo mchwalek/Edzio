@@ -31,12 +31,17 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        foreach (var connection in _connections)
+        try
         {
-            await connection.DisposeAsync();
+            foreach (var connection in _connections)
+            {
+                await connection.DisposeAsync();
+            }
         }
-
-        await _factory.DisposeAsync();
+        finally
+        {
+            await _factory.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -80,6 +85,25 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
 
         var sender = await ConnectAsync(OtherIp);
         (await sender.InvokeAsync<bool>("JoinAsSender", code)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task JoinAsSender_CorrectCodeDoesNotCountAgainstIp()
+    {
+        var receiver = await ConnectAsync(null);
+        var code = await receiver.InvokeAsync<string>("RegisterReceiver");
+        var wrongCode = code == "ZZZZZZ" ? "YYYYYY" : "ZZZZZZ";
+        var sender = await ConnectAsync(BlockedIp);
+
+        for (var i = 0; i < MaxWrongAttempts - 1; i++)
+        {
+            (await sender.InvokeAsync<bool>("JoinAsSender", wrongCode)).Should().BeFalse();
+        }
+
+        (await sender.InvokeAsync<bool>("JoinAsSender", code)).Should().BeTrue();
+
+        // The correct code is not counted, so this is the 10th wrong attempt and is still allowed.
+        (await sender.InvokeAsync<bool>("JoinAsSender", wrongCode)).Should().BeFalse();
     }
 
     [Fact]

@@ -158,7 +158,7 @@ Every `ITransferChannel` message starts with a 1-byte type tag (`0x01`–`0x0B`)
 - `GET /health` → `"ok"` (the deploy workflow checks it after each deploy. The desktop app does not poll it)
 - `WS /signaling` → SignalR hub
 
-Hub methods (client → server): `RegisterReceiver()→string`, `JoinAsSender(code)→bool`, `SendOffer(sdp)`, `SendAnswer(sdp)`, `SendIceCandidate(json)`
+Hub methods (client → server): `RegisterReceiver()→string`, `JoinAsSender(code)→bool` (throws `HubException` when the caller's IP has too many wrong codes; limit in the `PairingRateLimit` config section), `SendOffer(sdp)`, `SendAnswer(sdp)`, `SendIceCandidate(json)`
 
 Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)`, `IceCandidateReceived(json)`, `PeerJoined()`, `PeerDisconnected()`
 
@@ -167,7 +167,7 @@ Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)
 Before committing, verify:
 
 1. `dotnet build Edzio.slnx` — 0 errors
-2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 136 total, 132 passed, 4 skipped. Server 34 total, 34 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source.
+2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 136 total, 132 passed, 4 skipped. Server 35 total, 35 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source.
 
 **Do NOT commit:**
 - `progress.md`

@@ -13,7 +13,7 @@ code from another IP still works, and server tests cover both.
 
 - Count wrong `JoinAsSender` attempts per client IP over a sliding window.
 - Once an IP has 10 wrong attempts in the last 60 seconds, refuse every `JoinAsSender` call from it
-  until the oldest of those attempts is more than 60 seconds old.
+  until the oldest of those attempts is 60 seconds old or older.
 - A refused call does not look up the code, so it never consumes a receiver's code and never tells
   the caller whether the code was right.
 - Read the real client IP behind the Azure Container Apps ingress.
