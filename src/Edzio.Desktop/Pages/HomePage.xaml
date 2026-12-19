@@ -7,23 +7,23 @@
              x:DataType="vm:HomeViewModel"
              Title="Edzio">
     <VerticalStackLayout Padding="24" Spacing="16">
-        <Button Text="&#xe270;" Command="{Binding SettingsCommand}"
+        <Button AutomationId="HomeSettingsButton" Text="&#xe270;" Command="{Binding SettingsCommand}"
                 ToolTipProperties.Text="Settings"
                 FontFamily="PhosphorFill" FontSize="22"
                 BackgroundColor="Transparent" TextColor="#666666"
                 WidthRequest="40" HeightRequest="40" Padding="0"
                 HorizontalOptions="End" />
-        <Button Text="Receive" Command="{Binding ReceiveCommand}"
+        <Button AutomationId="HomeReceiveButton" Text="Receive" Command="{Binding ReceiveCommand}"
                 FontSize="18" HeightRequest="56" BackgroundColor="#0078D4" TextColor="White" CornerRadius="8" />
-        <Button Text="Send via code" Command="{Binding SendCommand}"
+        <Button AutomationId="HomeSendButton" Text="Send via code" Command="{Binding SendCommand}"
                 FontSize="18" HeightRequest="56" BackgroundColor="#107C10" TextColor="White" CornerRadius="8" />
         <Label Text="Nearby Devices" FontSize="16" FontAttributes="Bold" Margin="0,16,0,4" />
-        <CollectionView ItemsSource="{Binding NearbyPeers}" EmptyView="No devices found on this network.">
+        <CollectionView AutomationId="HomeNearbyPeersList" ItemsSource="{Binding NearbyPeers}" EmptyView="No devices found on this network.">
             <CollectionView.ItemTemplate>
                 <DataTemplate x:DataType="discovery:LocalPeer">
                     <Grid Padding="8,4" ColumnDefinitions="*,Auto" BackgroundColor="#F5F5F5" Margin="0,2">
-                        <Label Grid.Column="0" Text="{Binding DisplayName}" VerticalOptions="Center" />
-                        <Button Grid.Column="1" Text="Send"
+                        <Label Grid.Column="0" AutomationId="HomeNearbyPeerName" Text="{Binding DisplayName}" VerticalOptions="Center" />
+                        <Button Grid.Column="1" AutomationId="HomeNearbyPeerSendButton" Text="Send"
                                 Command="{Binding Source={RelativeSource AncestorType={x:Type vm:HomeViewModel}}, Path=SendToLocalPeerCommand}"
                                 CommandParameter="{Binding .}"
                                 BackgroundColor="#107C10" TextColor="White" Padding="12,4" />
