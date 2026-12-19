@@ -170,7 +170,8 @@ Before committing, verify:
 2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 136 total, 132 passed, 4 skipped. Server 12 total, 12 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source.
 
 **Do NOT commit:**
-- `progress.md`
-- `docs/superpowers/`
-- `docs/debug/` (debug investigation logs — gitignored, local only)
+- `docs/superpowers/` except `docs/superpowers/specs/` (plans stay local)
+- `docs/debug/` (gitignored). This is the one place for local-only notes, such as debug investigation logs.
 - Build output (`bin/`, `obj/`)
+
+Project status and the roadmap are in GitHub issues. Architecture decisions are in `docs/architecture-decisions.md`.
