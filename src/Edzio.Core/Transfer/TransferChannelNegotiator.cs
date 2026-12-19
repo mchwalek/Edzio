@@ -35,11 +35,77 @@ public static class TransferChannelNegotiator
     /// attempts a LAN-direct connection, and falls back to a WebRTC offer if
     /// either step fails. Must be called after JoinAsSender has succeeded.
     /// </summary>
-    public static async Task<ITransferChannel> ConnectAsSenderAsync(
+    /// <param name="rtcConfig">The WebRTC configuration (ICE servers).</param>
+    /// <param name="signaling">The connected signaling client.</param>
+    /// <param name="logger">An optional logger.</param>
+    /// <param name="ct">A token that cancels the negotiation.</param>
+    public static Task<ITransferChannel> ConnectAsSenderAsync(
         RTCConfiguration rtcConfig,
         ISignalingClient signaling,
         ILogger<WebRtcChannel>? logger = null,
         CancellationToken ct = default)
+        => ConnectAsSenderAsync(rtcConfig, signaling, logger, paths: null, ct);
+
+    /// <summary>
+    /// Sender side, with a choice of transport legs. With <paramref name="paths"/> null,
+    /// this method does the same as the overload without <paramref name="paths"/>.
+    /// </summary>
+    /// <param name="rtcConfig">The WebRTC configuration (ICE servers).</param>
+    /// <param name="signaling">The connected signaling client.</param>
+    /// <param name="logger">An optional logger. Can be null.</param>
+    /// <param name="paths">
+    /// The transport legs to use. Null means <see cref="TransferPathOptions.Default"/>.
+    /// When LAN-direct is disabled, the sender does not wait for an advertisement.
+    /// When WebRTC is disabled and LAN-direct fails, the sender throws <see cref="TransferException"/>.
+    /// </param>
+    /// <param name="ct">A token that cancels the negotiation.</param>
+    /// <exception cref="ArgumentException">Both legs in <paramref name="paths"/> are disabled.</exception>
+    public static async Task<ITransferChannel> ConnectAsSenderAsync(
+        RTCConfiguration rtcConfig,
+        ISignalingClient signaling,
+        ILogger<WebRtcChannel>? logger,
+        TransferPathOptions? paths,
+        CancellationToken ct = default)
+    {
+        paths = ValidatePaths(paths);
+
+        if (paths.AllowLanDirect)
+        {
+            var lanChannel = await TryLanDirectAsSenderAsync(signaling, logger, ct);
+            if (lanChannel is not null)
+                return lanChannel;
+        }
+        else
+        {
+            logger?.LogInformation("[Negotiator] LAN-direct disabled by options — using WebRTC.");
+        }
+
+        if (!paths.AllowWebRtc)
+            throw new TransferException("LAN-direct connection failed and WebRTC is disabled by options.");
+
+        // Peers on different networks fall through to WebRTC, where a single SCTP
+        // association is capped near 4380 bytes per RTT. Stripe across several.
+        var webRtcChannel = new MultiWebRtcChannel(rtcConfig, signaling, WebRtcRole.Offerer, logger);
+        try
+        {
+            await webRtcChannel.ConnectAsync(ct);
+        }
+        catch
+        {
+            await webRtcChannel.DisposeAsync();
+            throw;
+        }
+        return webRtcChannel;
+    }
+
+    /// <summary>
+    /// Waits for the receiver's LAN endpoint advertisement and tries a LAN-direct connection.
+    /// Returns null when no advertisement arrives or the connection fails.
+    /// </summary>
+    private static async Task<ITransferChannel?> TryLanDirectAsSenderAsync(
+        ISignalingClient signaling,
+        ILogger<WebRtcChannel>? logger,
+        CancellationToken ct)
     {
         var advertisementTcs = new TaskCompletionSource<LanEndpointAdvertisement>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -85,19 +151,7 @@ public static class TransferChannelNegotiator
             signaling.IceCandidateReceived -= handler;
         }
 
-        // Peers on different networks fall through to WebRTC, where a single SCTP
-        // association is capped near 4380 bytes per RTT. Stripe across several.
-        var webRtcChannel = new MultiWebRtcChannel(rtcConfig, signaling, WebRtcRole.Offerer, logger);
-        try
-        {
-            await webRtcChannel.ConnectAsync(ct);
-        }
-        catch
-        {
-            await webRtcChannel.DisposeAsync();
-            throw;
-        }
-        return webRtcChannel;
+        return null;
     }
 
     /// <summary>
@@ -105,13 +159,67 @@ public static class TransferChannelNegotiator
     /// simultaneously answers WebRTC — whichever path the sender chooses wins;
     /// the loser is torn down. Must be called after PeerJoined.
     /// </summary>
-    public static async Task<ITransferChannel> ConnectAsReceiverAsync(
+    /// <param name="rtcConfig">The WebRTC configuration (ICE servers).</param>
+    /// <param name="signaling">The connected signaling client.</param>
+    /// <param name="logger">An optional logger.</param>
+    /// <param name="ct">A token that cancels the negotiation.</param>
+    public static Task<ITransferChannel> ConnectAsReceiverAsync(
         RTCConfiguration rtcConfig,
         ISignalingClient signaling,
         ILogger<WebRtcChannel>? logger = null,
         CancellationToken ct = default)
+        => ConnectAsReceiverAsync(rtcConfig, signaling, logger, paths: null, ct);
+
+    /// <summary>
+    /// Receiver side, with a choice of transport legs. With <paramref name="paths"/> null,
+    /// this method does the same as the overload without <paramref name="paths"/>.
+    /// </summary>
+    /// <param name="rtcConfig">The WebRTC configuration (ICE servers).</param>
+    /// <param name="signaling">The connected signaling client.</param>
+    /// <param name="logger">An optional logger. Can be null.</param>
+    /// <param name="paths">
+    /// The transport legs to use. Null means <see cref="TransferPathOptions.Default"/>.
+    /// When LAN-direct is disabled, the receiver does not start a listener and does not advertise.
+    /// When WebRTC is disabled, the receiver only accepts a LAN-direct connection.
+    /// </param>
+    /// <param name="ct">A token that cancels the negotiation.</param>
+    /// <exception cref="ArgumentException">Both legs in <paramref name="paths"/> are disabled.</exception>
+    public static async Task<ITransferChannel> ConnectAsReceiverAsync(
+        RTCConfiguration rtcConfig,
+        ISignalingClient signaling,
+        ILogger<WebRtcChannel>? logger,
+        TransferPathOptions? paths,
+        CancellationToken ct = default)
     {
+        paths = ValidatePaths(paths);
         Action<string> log = msg => logger?.LogInformation("{Msg}", msg);
+
+        if (!paths.AllowLanDirect)
+        {
+            logger?.LogInformation("[Negotiator] LAN-direct disabled by options — answering WebRTC only.");
+            return await ConnectWebRtcOnlyAsReceiverAsync(rtcConfig, signaling, logger, ct);
+        }
+
+        if (!paths.AllowWebRtc)
+        {
+            logger?.LogInformation("[Negotiator] WebRTC disabled by options — accepting LAN-direct only.");
+            return await AcceptLanDirectOnlyAsync(signaling, log, logger, ct);
+        }
+
+        return await RaceLanDirectAndWebRtcAsync(rtcConfig, signaling, logger, log, ct);
+    }
+
+    /// <summary>
+    /// Starts a LAN listener and a WebRTC answerer, and returns the channel that opens first.
+    /// This is the default receiver behavior.
+    /// </summary>
+    private static async Task<ITransferChannel> RaceLanDirectAndWebRtcAsync(
+        RTCConfiguration rtcConfig,
+        ISignalingClient signaling,
+        ILogger<WebRtcChannel>? logger,
+        Action<string> log,
+        CancellationToken ct)
+    {
         var listener = LanDirectListener.Start(log: log);
         using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var webRtcChannel = new MultiWebRtcChannel(rtcConfig, signaling, WebRtcRole.Answerer, logger);
@@ -148,6 +256,52 @@ public static class TransferChannelNegotiator
         {
             listener.Dispose();
         }
+    }
+
+    /// <summary>Answers WebRTC only. Starts no LAN listener and sends no advertisement.</summary>
+    private static async Task<ITransferChannel> ConnectWebRtcOnlyAsReceiverAsync(
+        RTCConfiguration rtcConfig,
+        ISignalingClient signaling,
+        ILogger<WebRtcChannel>? logger,
+        CancellationToken ct)
+    {
+        var webRtcChannel = new MultiWebRtcChannel(rtcConfig, signaling, WebRtcRole.Answerer, logger);
+        try
+        {
+            await ConnectAndOpenAsync(webRtcChannel, ct);
+        }
+        catch
+        {
+            await webRtcChannel.DisposeAsync();
+            throw;
+        }
+
+        logger?.LogInformation("[Negotiator] Sender chose WebRTC.");
+        return webRtcChannel;
+    }
+
+    /// <summary>Starts a LAN listener, advertises it, and accepts only a LAN-direct connection.</summary>
+    private static async Task<ITransferChannel> AcceptLanDirectOnlyAsync(
+        ISignalingClient signaling,
+        Action<string> log,
+        ILogger<WebRtcChannel>? logger,
+        CancellationToken ct)
+    {
+        using var listener = LanDirectListener.Start(log: log);
+        await signaling.SendIceCandidateAsync(LanDirect.SerializeAdvertisement(listener.Advertisement), ct);
+
+        var channel = await listener.AcceptAsync(ct, log);
+        logger?.LogInformation("[Negotiator] Sender connected via LAN-direct TCP.");
+        return channel;
+    }
+
+    /// <summary>Returns <see cref="TransferPathOptions.Default"/> for null. Throws when both legs are disabled.</summary>
+    private static TransferPathOptions ValidatePaths(TransferPathOptions? paths)
+    {
+        paths ??= TransferPathOptions.Default;
+        if (!paths.AllowLanDirect && !paths.AllowWebRtc)
+            throw new ArgumentException("At least one transport leg must be allowed.", nameof(paths));
+        return paths;
     }
 
     private static async Task ConnectAndOpenAsync(MultiWebRtcChannel channel, CancellationToken ct)
