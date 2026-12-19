@@ -114,6 +114,57 @@ public class TransferChannelNegotiatorTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task SenderWebRtcOnly_ReceiverStartsLate_StillConnects()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration(); // host candidates only — loopback ICE
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+
+        // The sender starts first, as in production: it negotiates right after JoinAsSender,
+        // and the receiver starts only after PeerJoined. The fakes drop events that have
+        // no subscriber, like a real SignalR client, so an offer sent before the receiver
+        // starts is lost. The sender must wait for the receiver's advertisement first.
+        var senderTask = TransferChannelNegotiator.ConnectAsSenderAsync(
+            config, paired.Offerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+        await Task.Delay(500, cts.Token);
+        var receiverTask = TransferChannelNegotiator.ConnectAsReceiverAsync(
+            config, paired.Answerer, ct: cts.Token);
+
+        await using var sender = await senderTask;
+        await using var receiver = await receiverTask;
+
+        sender.Should().BeOfType<MultiWebRtcChannel>();
+        receiver.Should().BeOfType<MultiWebRtcChannel>();
+
+        var payload = new byte[10_000];
+        new Random(3).NextBytes(payload);
+        await sender.SendAsync(payload, cts.Token);
+        (await receiver.ReceiveAsync(cts.Token)).Should().Equal(payload);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task BothWebRtcOnly_NoAdvertisement_SenderOffersAfterWait()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration(); // host candidates only — loopback ICE
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+
+        // A WebRTC-only receiver sends no advertisement. The sender must offer
+        // when the readiness wait ends.
+        var receiverTask = TransferChannelNegotiator.ConnectAsReceiverAsync(
+            config, paired.Answerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+        await Task.Delay(100, cts.Token);
+        var senderTask = TransferChannelNegotiator.ConnectAsSenderAsync(
+            config, paired.Offerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+
+        await using var sender = await senderTask;
+        await using var receiver = await receiverTask;
+
+        sender.Should().BeOfType<MultiWebRtcChannel>();
+        receiver.Should().BeOfType<MultiWebRtcChannel>();
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task ReceiverWebRtcOnly_SendsNoLanAdvertisement()
     {
         var paired = new PairedFakeSignaling();

@@ -55,7 +55,9 @@ public static class TransferChannelNegotiator
     /// <param name="logger">An optional logger. Can be null.</param>
     /// <param name="paths">
     /// The transport legs to use. Null means <see cref="TransferPathOptions.Default"/>.
-    /// When LAN-direct is disabled, the sender does not wait for an advertisement.
+    /// When LAN-direct is disabled, the sender does not connect to the advertised LAN endpoint.
+    /// It still waits up to 2.5 s for the advertisement as a signal that the receiver is ready,
+    /// then sends the WebRTC offer. If no advertisement arrives, it sends the offer after the wait.
     /// When WebRTC is disabled and LAN-direct fails, the sender throws <see cref="TransferException"/>.
     /// </param>
     /// <param name="ct">A token that cancels the negotiation.</param>
@@ -78,6 +80,7 @@ public static class TransferChannelNegotiator
         else
         {
             logger?.LogInformation("[Negotiator] LAN-direct disabled by options — using WebRTC.");
+            await WaitForReceiverReadyAsync(signaling, logger, ct);
         }
 
         if (!paths.AllowWebRtc)
@@ -96,6 +99,41 @@ public static class TransferChannelNegotiator
             throw;
         }
         return webRtcChannel;
+    }
+
+    /// <summary>
+    /// Waits up to <see cref="AdvertisementWait"/> for the receiver's LAN endpoint advertisement
+    /// and ignores its content. The receiver sends the advertisement after it subscribes to
+    /// WebRTC offers, so the advertisement shows that the receiver is ready.
+    /// An offer sent before the receiver subscribes is lost.
+    /// </summary>
+    private static async Task WaitForReceiverReadyAsync(
+        ISignalingClient signaling,
+        ILogger<WebRtcChannel>? logger,
+        CancellationToken ct)
+    {
+        var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<string> handler = (_, json) =>
+        {
+            if (LanDirect.TryParseAdvertisement(json) is not null)
+                readyTcs.TrySetResult();
+        };
+        signaling.IceCandidateReceived += handler;
+
+        try
+        {
+            await readyTcs.Task.WaitAsync(AdvertisementWait, ct);
+            logger?.LogInformation("[Negotiator] Receiver readiness signal arrived — ignoring its LAN endpoint and offering WebRTC.");
+        }
+        catch (TimeoutException)
+        {
+            logger?.LogInformation("[Negotiator] No receiver readiness signal within {Wait}s — offering WebRTC anyway.",
+                AdvertisementWait.TotalSeconds);
+        }
+        finally
+        {
+            signaling.IceCandidateReceived -= handler;
+        }
     }
 
     /// <summary>
