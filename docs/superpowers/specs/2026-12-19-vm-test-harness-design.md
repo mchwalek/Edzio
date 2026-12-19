@@ -22,7 +22,7 @@ An agent can send a folder of test files from the host to the VM and back, over 
 
 ## Non-goals
 
-- The test-only headless send/receive mode. It has a separate spec (`2026-12-19-headless-transfer-mode-design.md`) and gets built only after the owner approves that spec.
+- Specifying the test-only headless send/receive mode. It has a separate spec (`2026-12-19-headless-transfer-mode-design.md`), which the owner approved on 2026-12-19. The harness uses it for the VM-to-host WebRTC scenario and for nested folders.
 - Running in CI. The harness needs this PC and its VM.
 - Instant (nearby-device) send. It needs an Accept click on the receiver. The UIA layer gets the AutomationIds for it, but the transfer scenarios use the pairing-code flow, because that flow runs `TransferChannelNegotiator` and so covers both transports.
 - Nested folders. The Send page picks files only (`FilePicker.PickMultipleAsync`, `SendViewModel.cs:117`), and drag-and-drop skips folders (`SendPage.xaml.cs:33`). The harness sends a flat folder by picking every file in it.
@@ -73,6 +73,7 @@ All scripts run in Windows PowerShell 5.1 or PowerShell 7 on the host. Scripts t
 | `Get-EdzioLogs.ps1` | Copies `%LOCALAPPDATA%\Edzio\logs` from both machines into one folder: `host/` and `vm/`. It cuts the section that belongs to one app launch, and with `-Redact` it masks public IP addresses. |
 | `Set-VmNetworkMode.ps1` | Switches NIC 1 to `nat` or back to the saved bridged adapter, then renews the guest DHCP lease and waits for a new guest IP. |
 | `Invoke-TransferTest.ps1` | Runs one scenario: `-Transport Lan|WebRtc` and `-Direction HostToVm|VmToHost`. |
+| `Invoke-HeadlessTransfer.ps1` | Runs one transfer with `Edzio.TransferCli` on both machines. Sends nested folders and forces a transport with `--transport`. |
 | `Invoke-RoundTrip.ps1` | Runs the full acceptance test: for each transport, host to VM, then the received files from VM back to host. It compares hashes with the originals and writes `summary.json` plus logs and screenshots to one run folder. |
 
 ### 3. How the VM side runs
@@ -88,7 +89,9 @@ Scripts read the password from `$env:VM_PASS` only. OpenChamber's secret tool in
 - **LAN-direct:** NIC 1 bridged. Both machines are on the home Wi-Fi, the receiver advertises its LAN endpoint through signaling, and the sender connects with `LanDirect.TryConnectAsync`.
 - **WebRTC:** NIC 1 switched to NAT. The VM gets `10.0.2.x`, which the host cannot reach, so host-to-VM LAN-direct fails after 2 s and the negotiator falls back to `MultiWebRtcChannel`. The scenario restores bridged mode in a `finally` block.
 
-**Open risk:** in NAT mode the VM can still open TCP connections out to the host's LAN address. A VM-to-host send may therefore still pick LAN-direct. The `debugging-edzio` skill records that a NAT'd VM sender fell back to WebRTC, but the harness must confirm this. The channel-type assertion catches the case. If it happens, the harness needs another way to block that path, and that may need a decision from the owner.
+**VM to host over WebRTC.** NAT alone does not force WebRTC in this direction. The sender races a TCP connect to every address the receiver advertises, with no subnet check (`LanDirect.cs:152-165`), and VirtualBox NAT carries guest TCP through host sockets, so the guest can reach the host's own LAN address. The only NAT fallback in the host logs is the other direction: the host as sender failed to reach `10.0.2.15` (`edzio-2026-12-13.log`, `Racing TCP connect ... 10.0.2.15`, then `No address connected within 2,0s`).
+
+The owner approved the headless mode on 2026-12-19, including an opt-in `TransferPathOptions` on the negotiator. So in the VM-to-host WebRTC scenario the guest sends with `Edzio.TransferCli send --transport webrtc`, and the host receives through the UI. The other three scenarios use the UI on both machines. This needs no elevated command in the guest. A guest firewall rule that blocks TCP for a second copy of the exe was considered and dropped: it needs an elevated `guestcontrol` session, which is not guaranteed. The channel-type assertion stays as the final check.
 
 ### 6. One scenario, step by step
 

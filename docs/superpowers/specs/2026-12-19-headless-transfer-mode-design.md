@@ -2,7 +2,7 @@
 
 **Issue:** #13
 **Date:** 2026-12-19
-**Status:** Waiting for owner approval. Do not build until approved.
+**Status:** Approved by the owner on 2026-12-19 as specified: approach 1, added to `Edzio.slnx`, with the opt-in negotiator option.
 
 ## Why
 
