@@ -10,6 +10,8 @@
 #   tree only when a page other than Home shows.
 # - Shell removes the earlier page from the UIA tree. The module still prefers
 #   the element with IsOffscreen false when an AutomationId occurs more than once.
+#   If all copies are offscreen, it takes the first one. That copy can belong to
+#   an earlier page.
 # - A MAUI control with IsVisible=false is absent from the UIA tree.
 # - SendConnectingIndicator and ReceiveConnectingIndicator are MAUI layouts.
 #   The page layouts had no UIA element: their children showed directly below
@@ -19,17 +21,19 @@
 # - The file-open dialog (class #32770) runs in PickerHost.exe, not in the app
 #   process. UIA shows it as a descendant of the app window. Its Win32 controls
 #   have no UIA patterns from this client, so the module uses window messages.
+# - The app can crash after the file picker closes (bug #28). Every wait checks
+#   that the app process still runs.
 
 Set-StrictMode -Version 2.0
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
-if (-not ('EdzioUia.NativeMethods' -as [type])) {
-    Add-Type -Namespace EdzioUia -Name NativeMethods -MemberDefinition @'
-[DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, string lParam);
-[DllImport("user32.dll")]
+if (-not ('EdzioUia.Win32' -as [type])) {
+    Add-Type -Namespace EdzioUia -Name Win32 -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, string lParam, uint flags, uint timeoutMs, out IntPtr result);
+[DllImport("user32.dll", SetLastError = true)]
 public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll")]
 public static extern bool IsWindow(IntPtr hWnd);
@@ -39,7 +43,10 @@ public static extern bool IsWindow(IntPtr hWnd);
 $script:PollMs = 250
 $script:WM_SETTEXT = 0x000C
 $script:BM_CLICK = 0x00F5
+$script:SMTO_ABORTIFHUNG = 0x0002
+$script:MessageTimeoutMs = 5000
 $script:PairingCodePattern = '^[A-HJ-NP-Z2-9]{6}$'
+$script:PickerCrashText = 'app exited after the file picker (see #28)'
 
 $A = [System.Windows.Automation.AutomationElement]
 $Scope = [System.Windows.Automation.TreeScope]
@@ -47,6 +54,31 @@ $Scope = [System.Windows.Automation.TreeScope]
 function New-PropertyCondition {
     param($Property, $Value)
     New-Object System.Windows.Automation.PropertyCondition($Property, $Value)
+}
+
+function Test-ProcessRunning {
+    param([int]$ProcessId)
+    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    return ($null -ne $process -and -not $process.HasExited)
+}
+
+function Assert-AppRunning {
+    # Throws "app exited (pid N)" when the process does not run.
+    param([int]$ProcessId)
+    if (-not (Test-ProcessRunning -ProcessId $ProcessId)) {
+        throw ('app exited (pid {0})' -f $ProcessId)
+    }
+}
+
+function Get-RootProcessId {
+    # Returns the process id of the root element.
+    # A dead element gives an empty process id. Process 0 is the Idle process,
+    # so an id of 0 or less is an error.
+    param($Root)
+    $id = 0
+    try { $id = [int]$Root.Current.ProcessId } catch { $id = 0 }
+    if ($id -le 0) { throw 'app exited (the app window went away)' }
+    return $id
 }
 
 function Find-UiaElement {
@@ -85,9 +117,40 @@ function Get-OptionalText {
 
 function Get-ConnectionStatusSuffix {
     param($Root)
-    $text = Get-OptionalText -Root $Root -AutomationId 'ConnectionStatusMessage'
+    $text = $null
+    try { $text = Get-OptionalText -Root $Root -AutomationId 'ConnectionStatusMessage' } catch { $text = $null }
     if ([string]::IsNullOrEmpty($text)) { return '' }
     return (' ConnectionStatusMessage: "{0}".' -f $text)
+}
+
+function Invoke-WaitLoop {
+    # Runs $Step every poll interval until it returns a value other than $null.
+    # Throws "app exited (pid N)" when the app process stops.
+    # Throws $TimeoutMessage (a script block) when the time runs out.
+    param(
+        [int]$ProcessId,
+        [int]$TimeoutSec,
+        [scriptblock]$Step,
+        [scriptblock]$TimeoutMessage
+    )
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        Assert-AppRunning -ProcessId $ProcessId
+        $value = $null
+        try {
+            $value = & $Step
+        }
+        catch {
+            # A UIA call on a dead window throws. Report the exit instead.
+            Assert-AppRunning -ProcessId $ProcessId
+            throw
+        }
+        if ($null -ne $value) { return $value }
+        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
+            throw (& $TimeoutMessage)
+        }
+        Start-Sleep -Milliseconds $script:PollMs
+    }
 }
 
 function Wait-UiaElement {
@@ -98,7 +161,8 @@ function Wait-UiaElement {
     A MAUI control with IsVisible=false is absent from the UIA tree. When this
     function returns an element, the control is visible. When an id occurs more
     than once, the function returns an element that is not offscreen.
-    Throws when the time runs out.
+    Throws when the time runs out, and throws "app exited (pid N)" when the app
+    process stops.
     .EXAMPLE
     $button = Wait-UiaElement -Root $window -AutomationId HomeReceiveButton
     #>
@@ -109,14 +173,11 @@ function Wait-UiaElement {
         [Parameter(Mandatory = $true)][string]$AutomationId,
         [int]$TimeoutSec = 30
     )
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        $element = Find-UiaElement -Root $Root -AutomationId $AutomationId
-        if ($null -ne $element) { return $element }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for UIA element "{1}".' -f $TimeoutSec, $AutomationId)
-        }
-        Start-Sleep -Milliseconds $script:PollMs
+    $appPid = Get-RootProcessId $Root
+    return Invoke-WaitLoop -ProcessId $appPid -TimeoutSec $TimeoutSec -Step {
+        Find-UiaElement -Root $Root -AutomationId $AutomationId
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for UIA element "{1}".' -f $TimeoutSec, $AutomationId
     }
 }
 
@@ -143,7 +204,8 @@ function Invoke-UiaButton {
     .SYNOPSIS
     Waits until the button is in the tree and enabled, then clicks it.
     .DESCRIPTION
-    The function uses InvokePattern. Throws when the time runs out.
+    The function uses InvokePattern. Throws when the time runs out, and throws
+    "app exited (pid N)" when the app process stops.
     .EXAMPLE
     Invoke-UiaButton -Root $window -AutomationId SendNowButton -TimeoutSec 60
     #>
@@ -153,24 +215,20 @@ function Invoke-UiaButton {
         [Parameter(Mandatory = $true)][string]$AutomationId,
         [int]$TimeoutSec = 30
     )
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
+    $appPid = Get-RootProcessId $Root
+    $state = @{ Value = 'absent' }
+    $button = Invoke-WaitLoop -ProcessId $appPid -TimeoutSec $TimeoutSec -Step {
         $element = Find-UiaElement -Root $Root -AutomationId $AutomationId
-        if ($null -ne $element) {
-            $enabled = $false
-            try { $enabled = $element.Current.IsEnabled } catch { $enabled = $false }
-            if ($enabled) {
-                $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                return
-            }
-        }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            $state = 'absent'
-            if ($null -ne $element) { $state = 'disabled' }
-            throw ('Timed out after {0} s waiting for button "{1}" to be enabled (it is {2}).{3}' -f $TimeoutSec, $AutomationId, $state, (Get-ConnectionStatusSuffix -Root $Root))
-        }
-        Start-Sleep -Milliseconds $script:PollMs
+        if ($null -eq $element) { return $null }
+        $state.Value = 'disabled'
+        $enabled = $false
+        try { $enabled = $element.Current.IsEnabled } catch { $enabled = $false }
+        if ($enabled) { return $element }
+        return $null
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for button "{1}" to be enabled (it is {2}).{3}' -f $TimeoutSec, $AutomationId, $state.Value, (Get-ConnectionStatusSuffix -Root $Root)
     }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
 function Set-UiaText {
@@ -219,7 +277,7 @@ function Get-UiaListItemCount {
     .DESCRIPTION
     With -ExpectedCount, the function waits until the count is equal, or until
     the time runs out. Then it returns the last count. It does not throw on a
-    different count.
+    different count. It throws "app exited (pid N)" when the app process stops.
     .EXAMPLE
     Get-UiaListItemCount -Root $window -AutomationId SendSelectedFilesList -ExpectedCount 4
     #>
@@ -231,16 +289,21 @@ function Get-UiaListItemCount {
         [int]$ExpectedCount = -1,
         [int]$TimeoutSec = 10
     )
+    $appPid = Get-RootProcessId $Root
     $list = Wait-UiaElement -Root $Root -AutomationId $AutomationId -TimeoutSec $TimeoutSec
     $condition = New-PropertyCondition $A::ControlTypeProperty ([System.Windows.Automation.ControlType]::ListItem)
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        $count = $list.FindAll($Scope::Children, $condition).Count
-        if ($ExpectedCount -lt 0 -or $count -eq $ExpectedCount -or $watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            return $count
+    # The step returns the last count when the time runs out, so the loop
+    # never throws its timeout message. Names differ from the loop's own
+    # variables, because script blocks see the caller's variables.
+    $countState = @{ Count = 0; Clock = [System.Diagnostics.Stopwatch]::StartNew(); Limit = $TimeoutSec }
+    $count = Invoke-WaitLoop -ProcessId $appPid -TimeoutSec ($TimeoutSec + 5) -Step {
+        $countState.Count = $list.FindAll($Scope::Children, $condition).Count
+        if ($ExpectedCount -lt 0 -or $countState.Count -eq $ExpectedCount -or $countState.Clock.Elapsed.TotalSeconds -ge $countState.Limit) {
+            return $countState.Count
         }
-        Start-Sleep -Milliseconds $script:PollMs
-    }
+        return $null
+    } -TimeoutMessage { 'Timed out counting list items.' }
+    return [int]$count
 }
 
 function Get-EdzioWindow {
@@ -249,7 +312,8 @@ function Get-EdzioWindow {
     Returns the top-level UIA window of the process.
     .DESCRIPTION
     Throws when the time runs out. A timeout can mean that this shell does not
-    run in the interactive desktop session of the app.
+    run in the interactive desktop session of the app. Throws "app exited
+    (pid N)" when the process stops.
     .EXAMPLE
     $window = Get-EdzioWindow -ProcessId $process.Id
     #>
@@ -262,14 +326,10 @@ function Get-EdzioWindow {
     $condition = New-Object System.Windows.Automation.AndCondition(
         (New-PropertyCondition $A::ProcessIdProperty $ProcessId),
         (New-PropertyCondition $A::ControlTypeProperty ([System.Windows.Automation.ControlType]::Window)))
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        $window = $A::RootElement.FindFirst($Scope::Children, $condition)
-        if ($null -ne $window) { return $window }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for the main window of process {1}.' -f $TimeoutSec, $ProcessId)
-        }
-        Start-Sleep -Milliseconds $script:PollMs
+    return Invoke-WaitLoop -ProcessId $ProcessId -TimeoutSec $TimeoutSec -Step {
+        $A::RootElement.FindFirst($Scope::Children, $condition)
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for the main window of process {1}.' -f $TimeoutSec, $ProcessId
     }
 }
 
@@ -364,11 +424,11 @@ function Invoke-EdzioBack {
 function Find-OpenDialog {
     param([int]$ProcessId)
     $dialogClass = New-PropertyCondition $A::ClassNameProperty '#32770'
-    # In-process dialog: a top-level window of the app process.
+    # Dialog in the app process (possible on Windows 10): a top-level window.
     $own = New-Object System.Windows.Automation.AndCondition($dialogClass, (New-PropertyCondition $A::ProcessIdProperty $ProcessId))
     $dialog = $A::RootElement.FindFirst($Scope::Children, $own)
     if ($null -ne $dialog) { return $dialog }
-    # PickerHost.exe dialog: UIA shows it below the app window that owns it.
+    # PickerHost.exe dialog (Windows 11): UIA shows it below the app window.
     $windows = $A::RootElement.FindAll($Scope::Children, (New-PropertyCondition $A::ProcessIdProperty $ProcessId))
     foreach ($window in $windows) {
         $dialog = $window.FindFirst($Scope::Descendants, $dialogClass)
@@ -377,24 +437,35 @@ function Find-OpenDialog {
     return $null
 }
 
+function Get-NonZeroHandle {
+    # Returns the window handle of the element. A handle of 0 is an error.
+    param($Element, [string]$What)
+    $handle = [IntPtr]$Element.Current.NativeWindowHandle
+    if ($handle -eq [IntPtr]::Zero) {
+        throw ('The {0} has no window handle (0). The module cannot drive it.' -f $What)
+    }
+    return $handle
+}
+
 function Select-FilesInOpenDialog {
     <#
     .SYNOPSIS
     Selects files in the open file dialog of the app and clicks Open.
     .DESCRIPTION
-    Optional: the native picker can crash the app; harness Done-when runs do not use it.
-
     The function finds the dialog (class #32770) of the process. It looks at the
-    top-level windows of the process and below the app window (the dialog runs in
-    PickerHost.exe on Windows 11). It writes the full paths, each in quotes, to the
-    file name edit (AutomationId 1148) and clicks Open (AutomationId 1). Then it
-    waits for the dialog to close.
+    top-level windows of the process (a dialog in the app process, possible on
+    Windows 10) and below the app window (the dialog runs in PickerHost.exe on
+    Windows 11). It writes the full paths, each in quotes, to the file name edit
+    (AutomationId 1148) and clicks Open (AutomationId 1). Then it waits until the
+    dialog closes and checks that the app still runs.
 
-    The plan first set the folder and then the names. On the host, Open on a
-    folder followed by Open on a name crashed the app (combase.dll 0x80004005).
-    Full paths in one step did not crash it.
-    The function uses WM_SETTEXT and BM_CLICK, because the dialog controls have
-    no UIA patterns from this client.
+    Do not set the folder first and then the names: on the host, that sequence
+    crashed the app 3 times out of 3 (bug #28). Full paths in one step did not.
+    The function uses WM_SETTEXT (SendMessageTimeout) and BM_CLICK, because the
+    dialog controls have no UIA patterns from this client.
+
+    Throws "app exited after the file picker (see #28)" when the app process
+    stops after the click on Open.
     .EXAMPLE
     Select-FilesInOpenDialog -ProcessId $process.Id -Folder C:\Temp\send -FileNames $names
     #>
@@ -406,14 +477,10 @@ function Select-FilesInOpenDialog {
         [int]$TimeoutSec = 30
     )
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    $dialog = $null
-    while ($null -eq $dialog) {
-        $dialog = Find-OpenDialog -ProcessId $ProcessId
-        if ($null -ne $dialog) { break }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for the open file dialog (class #32770) of process {1}.' -f $TimeoutSec, $ProcessId)
-        }
-        Start-Sleep -Milliseconds $script:PollMs
+    $dialog = Invoke-WaitLoop -ProcessId $ProcessId -TimeoutSec $TimeoutSec -Step {
+        Find-OpenDialog -ProcessId $ProcessId
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for the open file dialog (class #32770) of process {1}.' -f $TimeoutSec, $ProcessId
     }
 
     $editCondition = New-Object System.Windows.Automation.AndCondition(
@@ -422,32 +489,48 @@ function Select-FilesInOpenDialog {
     $openCondition = New-Object System.Windows.Automation.AndCondition(
         (New-PropertyCondition $A::AutomationIdProperty '1'),
         (New-PropertyCondition $A::ClassNameProperty 'Button'))
-    $edit = $null
-    $open = $null
-    while ($null -eq $edit -or $null -eq $open) {
+    $left = [Math]::Max(1, $TimeoutSec - [int]$watch.Elapsed.TotalSeconds)
+    $controls = Invoke-WaitLoop -ProcessId $ProcessId -TimeoutSec $left -Step {
         $edit = $dialog.FindFirst($Scope::Descendants, $editCondition)
         $open = $dialog.FindFirst($Scope::Children, $openCondition)
-        if ($null -ne $edit -and $null -ne $open) { break }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for the file name edit (1148) and the Open button (1) in the dialog.' -f $TimeoutSec)
-        }
-        Start-Sleep -Milliseconds $script:PollMs
+        if ($null -eq $open) { $open = $dialog.FindFirst($Scope::Descendants, $openCondition) }
+        if ($null -ne $edit -and $null -ne $open) { return @{ Edit = $edit; Open = $open } }
+        return $null
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for the file name edit (1148) and the Open button (1) in the dialog.' -f $TimeoutSec
     }
 
-    $dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle
-    $editHandle = [IntPtr]$edit.Current.NativeWindowHandle
-    $openHandle = [IntPtr]$open.Current.NativeWindowHandle
+    $dialogHandle = Get-NonZeroHandle $dialog 'open file dialog'
+    $editHandle = Get-NonZeroHandle $controls.Edit 'file name edit (1148)'
+    $openHandle = Get-NonZeroHandle $controls.Open 'Open button (1)'
 
     $quoted = @($FileNames | ForEach-Object { '"' + (Join-Path $Folder $_) + '"' })
-    [EdzioUia.NativeMethods]::SendMessage($editHandle, $script:WM_SETTEXT, [IntPtr]::Zero, ($quoted -join ' ')) | Out-Null
-    [EdzioUia.NativeMethods]::PostMessage($openHandle, $script:BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-
-    while ([EdzioUia.NativeMethods]::IsWindow($dialogHandle)) {
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for the open file dialog to close.' -f $TimeoutSec)
-        }
-        Start-Sleep -Milliseconds $script:PollMs
+    $result = [IntPtr]::Zero
+    $sent = [EdzioUia.Win32]::SendMessageTimeout($editHandle, $script:WM_SETTEXT, [IntPtr]::Zero, ($quoted -join ' '),
+        $script:SMTO_ABORTIFHUNG, $script:MessageTimeoutMs, [ref]$result)
+    if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) {
+        throw ('WM_SETTEXT to the file name edit failed or timed out after {0} ms.' -f $script:MessageTimeoutMs)
     }
+    if (-not [EdzioUia.Win32]::PostMessage($openHandle, $script:BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)) {
+        throw 'BM_CLICK to the Open button failed.'
+    }
+
+    # From here on, an app exit is the picker crash (bug #28).
+    $left = [Math]::Max(1, $TimeoutSec - [int]$watch.Elapsed.TotalSeconds)
+    try {
+        Invoke-WaitLoop -ProcessId $ProcessId -TimeoutSec $left -Step {
+            if ([EdzioUia.Win32]::IsWindow($dialogHandle)) { return $null }
+            if ($null -ne (Find-OpenDialog -ProcessId $ProcessId)) { return $null }
+            return $true
+        } -TimeoutMessage {
+            'Timed out after {0} s waiting for the open file dialog to close.' -f $TimeoutSec
+        } | Out-Null
+    }
+    catch {
+        if (-not (Test-ProcessRunning -ProcessId $ProcessId)) { throw $script:PickerCrashText }
+        throw
+    }
+    if (-not (Test-ProcessRunning -ProcessId $ProcessId)) { throw $script:PickerCrashText }
 }
 
 function Get-EdzioDownloadLocation {
@@ -468,19 +551,23 @@ function Get-EdzioDownloadLocation {
         [int]$TimeoutSec = 30
     )
     Invoke-UiaButton -Root $Window -AutomationId 'HomeSettingsButton' -TimeoutSec $TimeoutSec
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    $location = ''
-    while ([string]::IsNullOrWhiteSpace($location)) {
-        $location = Get-OptionalText -Root $Window -AutomationId 'SettingsDownloadLocationEntry'
-        if (-not [string]::IsNullOrWhiteSpace($location)) { break }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for a value in "SettingsDownloadLocationEntry".' -f $TimeoutSec)
-        }
-        Start-Sleep -Milliseconds $script:PollMs
-    }
+    $location = Wait-UiaNonEmptyText -Root $Window -AutomationId 'SettingsDownloadLocationEntry' -TimeoutSec $TimeoutSec
     Invoke-EdzioBack -Window $Window -TimeoutSec $TimeoutSec
     Wait-UiaElement -Root $Window -AutomationId 'HomeReceiveButton' -TimeoutSec $TimeoutSec | Out-Null
     return $location
+}
+
+function Wait-UiaNonEmptyText {
+    # Waits until the element has text that is not empty, and returns the text.
+    param($Root, [string]$AutomationId, [int]$TimeoutSec)
+    $appPid = Get-RootProcessId $Root
+    return Invoke-WaitLoop -ProcessId $appPid -TimeoutSec $TimeoutSec -Step {
+        $text = Get-OptionalText -Root $Root -AutomationId $AutomationId
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        return $text
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for text in "{1}".' -f $TimeoutSec, $AutomationId
+    }
 }
 
 function Start-EdzioReceive {
@@ -500,13 +587,14 @@ function Start-EdzioReceive {
         [Parameter(Mandatory = $true)][System.Windows.Automation.AutomationElement]$Window,
         [int]$TimeoutSec = 120
     )
-    Invoke-UiaButton -Root $Window -AutomationId 'HomeReceiveButton'
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
+    $appPid = Get-RootProcessId $Window
+    Invoke-UiaButton -Root $Window -AutomationId 'HomeReceiveButton' -TimeoutSec $TimeoutSec
+    $last = @{ Code = '' }
+    return Invoke-WaitLoop -ProcessId $appPid -TimeoutSec $TimeoutSec -Step {
         $code = Get-OptionalText -Root $Window -AutomationId 'ReceivePairingCodeLabel'
         if ($null -ne $code) {
-            $code = $code.Trim()
-            if ($code -cmatch $script:PairingCodePattern) { return $code }
+            $last.Code = $code.Trim()
+            if ($last.Code -cmatch $script:PairingCodePattern) { return $last.Code }
         }
         foreach ($id in @('ReceiveInitialStatusLabel', 'ReceiveCodeStatusLabel')) {
             $status = Get-OptionalText -Root $Window -AutomationId $id
@@ -514,10 +602,9 @@ function Start-EdzioReceive {
                 throw ('The Receive page shows an error in "{0}": "{1}".{2}' -f $id, $status, (Get-ConnectionStatusSuffix -Root $Window))
             }
         }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for a pairing code in "ReceivePairingCodeLabel" (last text "{1}").{2}' -f $TimeoutSec, $code, (Get-ConnectionStatusSuffix -Root $Window))
-        }
-        Start-Sleep -Milliseconds $script:PollMs
+        return $null
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for a pairing code in "ReceivePairingCodeLabel" (last text "{1}").{2}' -f $TimeoutSec, $last.Code, (Get-ConnectionStatusSuffix -Root $Window)
     }
 }
 
@@ -527,8 +614,8 @@ function Wait-EdzioReceiveComplete {
     Waits until the Receive page shows "Transfer Complete!".
     .DESCRIPTION
     Returns when ReceiveCompleteLabel is in the tree. Throws at once when
-    ReceiveProgressStatusLabel or ReceiveInitialStatusLabel starts with "Error:"
-    or is "Transfer cancelled.".
+    ReceiveProgressStatusLabel, ReceiveCodeStatusLabel or
+    ReceiveInitialStatusLabel starts with "Error:" or is "Transfer cancelled.".
     .EXAMPLE
     Wait-EdzioReceiveComplete -Window $window -TimeoutSec 300
     #>
@@ -537,20 +624,19 @@ function Wait-EdzioReceiveComplete {
         [Parameter(Mandatory = $true)][System.Windows.Automation.AutomationElement]$Window,
         [int]$TimeoutSec = 180
     )
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        if (Test-UiaElement -Root $Window -AutomationId 'ReceiveCompleteLabel') { return }
-        foreach ($id in @('ReceiveProgressStatusLabel', 'ReceiveInitialStatusLabel')) {
+    $appPid = Get-RootProcessId $Window
+    Invoke-WaitLoop -ProcessId $appPid -TimeoutSec $TimeoutSec -Step {
+        if (Test-UiaElement -Root $Window -AutomationId 'ReceiveCompleteLabel') { return $true }
+        foreach ($id in @('ReceiveProgressStatusLabel', 'ReceiveCodeStatusLabel', 'ReceiveInitialStatusLabel')) {
             $status = Get-OptionalText -Root $Window -AutomationId $id
             if ($null -ne $status -and ($status.StartsWith('Error:') -or $status -eq 'Transfer cancelled.')) {
                 throw ('The receive failed. "{0}" shows "{1}".' -f $id, $status)
             }
         }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for "ReceiveCompleteLabel" (last status "{1}").' -f $TimeoutSec, (Get-OptionalText -Root $Window -AutomationId 'ReceiveProgressStatusLabel'))
-        }
-        Start-Sleep -Milliseconds $script:PollMs
-    }
+        return $null
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for "ReceiveCompleteLabel" (last status "{1}").' -f $TimeoutSec, (Get-OptionalText -Root $Window -AutomationId 'ReceiveProgressStatusLabel')
+    } | Out-Null
 }
 
 function Start-EdzioSend {
@@ -558,8 +644,6 @@ function Start-EdzioSend {
     .SYNOPSIS
     Opens the Send page, picks files, enters the code and clicks Send Now.
     .DESCRIPTION
-    Optional: the native picker can crash the app; harness Done-when runs do not use it.
-
     Starts on the Home page. Clicks HomeSendButton and SendPickFilesButton,
     selects the files with Select-FilesInOpenDialog and checks that
     SendSelectedFilesList shows one item for each file. Then it sets
@@ -577,14 +661,14 @@ function Start-EdzioSend {
         [Parameter(Mandatory = $true)][string]$Code,
         [int]$TimeoutSec = 120
     )
-    Invoke-UiaButton -Root $Window -AutomationId 'HomeSendButton'
-    Invoke-UiaButton -Root $Window -AutomationId 'SendPickFilesButton'
-    Select-FilesInOpenDialog -ProcessId $ProcessId -Folder $Folder -FileNames $FileNames
-    $count = Get-UiaListItemCount -Root $Window -AutomationId 'SendSelectedFilesList' -ExpectedCount $FileNames.Count
+    Invoke-UiaButton -Root $Window -AutomationId 'HomeSendButton' -TimeoutSec $TimeoutSec
+    Invoke-UiaButton -Root $Window -AutomationId 'SendPickFilesButton' -TimeoutSec $TimeoutSec
+    Select-FilesInOpenDialog -ProcessId $ProcessId -Folder $Folder -FileNames $FileNames -TimeoutSec $TimeoutSec
+    $count = Get-UiaListItemCount -Root $Window -AutomationId 'SendSelectedFilesList' -ExpectedCount $FileNames.Count -TimeoutSec $TimeoutSec
     if ($count -ne $FileNames.Count) {
         throw ('"SendSelectedFilesList" shows {0} items, expected {1}.' -f $count, $FileNames.Count)
     }
-    Set-UiaText -Root $Window -AutomationId 'SendPairingCodeEntry' -Text $Code
+    Set-UiaText -Root $Window -AutomationId 'SendPairingCodeEntry' -Text $Code -TimeoutSec $TimeoutSec
     Invoke-UiaButton -Root $Window -AutomationId 'SendNowButton' -TimeoutSec $TimeoutSec
 }
 
@@ -604,22 +688,235 @@ function Wait-EdzioSendComplete {
         [Parameter(Mandatory = $true)][System.Windows.Automation.AutomationElement]$Window,
         [int]$TimeoutSec = 180
     )
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        if (Test-UiaElement -Root $Window -AutomationId 'SendCompleteLabel') { return }
+    $appPid = Get-RootProcessId $Window
+    $last = @{ Status = '' }
+    Invoke-WaitLoop -ProcessId $appPid -TimeoutSec $TimeoutSec -Step {
+        if (Test-UiaElement -Root $Window -AutomationId 'SendCompleteLabel') { return $true }
         $status = Get-OptionalText -Root $Window -AutomationId 'SendStatusLabel'
         if ($null -ne $status) {
+            $last.Status = $status
             foreach ($prefix in @('Error:', 'Invalid or expired code', 'Could not connect')) {
                 if ($status.StartsWith($prefix)) {
                     throw ('The send failed. "SendStatusLabel" shows "{0}".' -f $status)
                 }
             }
         }
-        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
-            throw ('Timed out after {0} s waiting for "SendCompleteLabel" (last status "{1}").' -f $TimeoutSec, $status)
+        return $null
+    } -TimeoutMessage {
+        'Timed out after {0} s waiting for "SendCompleteLabel" (last status "{1}").' -f $TimeoutSec, $last.Status
+    } | Out-Null
+}
+
+function Invoke-EdzioPageSmoke {
+    <#
+    .SYNOPSIS
+    Checks each page of the app and returns one result for each check.
+    .DESCRIPTION
+    Starts on the Home page. Runs these checks in this order:
+    Home: the Send, Receive and Settings buttons are present.
+    Settings: the download location is an existing folder, the signaling URL
+    and the build info are not empty, and the back button returns to Home.
+    Send: the Send page opens, the real file picker adds all files to
+    SendSelectedFilesList, and the back button returns to Home.
+    Receive: the Receive page shows a 6-character pairing code.
+
+    Each check catches its own error. After the app process exits, every later
+    check fails with "app not running". The function does not throw for a
+    failed check. Each result has Page, Check, Ok and Detail.
+    .EXAMPLE
+    $results = @(Invoke-EdzioPageSmoke -Process $process -Window $window -Folder C:\Temp\send -FileNames $names)
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject[]])]
+    param(
+        [Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory = $true)][System.Windows.Automation.AutomationElement]$Window,
+        [Parameter(Mandatory = $true)][string]$Folder,
+        [Parameter(Mandatory = $true)][string[]]$FileNames,
+        [int]$TimeoutSec = 120
+    )
+    $results = New-Object System.Collections.Generic.List[object]
+    $appPid = $Process.Id
+    $short = [Math]::Min(30, $TimeoutSec)
+
+    # Runs one check. $Body returns the detail text, or throws on failure.
+    $run = {
+        param([string]$Page, [string]$Check, [scriptblock]$Body, [string]$CrashText)
+        if (-not (Test-ProcessRunning -ProcessId $appPid)) {
+            $results.Add([pscustomobject]@{ Page = $Page; Check = $Check; Ok = $false; Detail = 'app not running' })
+            return
         }
-        Start-Sleep -Milliseconds $script:PollMs
+        try {
+            $detail = [string](& $Body)
+            $results.Add([pscustomobject]@{ Page = $Page; Check = $Check; Ok = $true; Detail = $detail })
+        }
+        catch {
+            $message = $_.Exception.Message
+            if (-not (Test-ProcessRunning -ProcessId $appPid)) {
+                if ($CrashText) { $message = $CrashText } else { $message = ('app exited (pid {0})' -f $appPid) }
+            }
+            $results.Add([pscustomobject]@{ Page = $Page; Check = $Check; Ok = $false; Detail = $message })
+        }
     }
+
+    # Goes back to Home when an earlier check left another page open.
+    $toHome = {
+        if (-not (Test-ProcessRunning -ProcessId $appPid)) { return }
+        try {
+            for ($i = 0; $i -lt 3; $i++) {
+                if (Test-UiaElement -Root $Window -AutomationId 'HomeReceiveButton') { return }
+                if (Test-UiaElement -Root $Window -AutomationId 'NavigationViewBackButton') {
+                    Invoke-EdzioBack -Window $Window -TimeoutSec 5
+                }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        catch {
+            # The next check reports the problem.
+        }
+    }
+
+    # Home.
+    foreach ($id in @('HomeSendButton', 'HomeReceiveButton', 'HomeSettingsButton')) {
+        & $run 'Home' ($id + ' present') {
+            Wait-UiaElement -Root $Window -AutomationId $id -TimeoutSec $short | Out-Null
+            'present'
+        }
+    }
+
+    # Settings.
+    & $run 'Settings' 'download location is an existing folder' {
+        Invoke-UiaButton -Root $Window -AutomationId 'HomeSettingsButton' -TimeoutSec $short
+        $location = Wait-UiaNonEmptyText -Root $Window -AutomationId 'SettingsDownloadLocationEntry' -TimeoutSec $short
+        if (-not (Test-Path -LiteralPath $location -PathType Container)) {
+            throw ('The download location "{0}" is not an existing folder.' -f $location)
+        }
+        $location
+    }
+    & $run 'Settings' 'signaling URL not empty' {
+        Wait-UiaNonEmptyText -Root $Window -AutomationId 'SettingsSignalingUrlEntry' -TimeoutSec $short
+    }
+    & $run 'Settings' 'build info not empty' {
+        Wait-UiaNonEmptyText -Root $Window -AutomationId 'SettingsBuildInfoLabel' -TimeoutSec $short
+    }
+    & $run 'Settings' 'back to Home' {
+        Invoke-EdzioBack -Window $Window -TimeoutSec $short
+        Wait-UiaElement -Root $Window -AutomationId 'HomeReceiveButton' -TimeoutSec $short | Out-Null
+        'Home shows'
+    }
+    & $toHome
+
+    # Send.
+    & $run 'Send' 'Send page opens' {
+        Invoke-UiaButton -Root $Window -AutomationId 'HomeSendButton' -TimeoutSec $short
+        Wait-UiaElement -Root $Window -AutomationId 'SendPickFilesButton' -TimeoutSec $short | Out-Null
+        'SendPickFilesButton present'
+    }
+    & $run 'Send' ('picker adds {0} files' -f $FileNames.Count) {
+        Invoke-UiaButton -Root $Window -AutomationId 'SendPickFilesButton' -TimeoutSec $short
+        Select-FilesInOpenDialog -ProcessId $appPid -Folder $Folder -FileNames $FileNames -TimeoutSec $short
+        $count = Get-UiaListItemCount -Root $Window -AutomationId 'SendSelectedFilesList' -ExpectedCount $FileNames.Count -TimeoutSec 10
+        if ($count -ne $FileNames.Count) {
+            throw ('"SendSelectedFilesList" shows {0} items, expected {1}.' -f $count, $FileNames.Count)
+        }
+        '{0} of {1} items in SendSelectedFilesList' -f $count, $FileNames.Count
+    } $script:PickerCrashText
+    & $run 'Send' 'back to Home' {
+        Invoke-EdzioBack -Window $Window -TimeoutSec $short
+        Wait-UiaElement -Root $Window -AutomationId 'HomeReceiveButton' -TimeoutSec $short | Out-Null
+        'Home shows'
+    } $script:PickerCrashText
+    & $toHome
+
+    # Receive.
+    & $run 'Receive' 'pairing code shows' {
+        $code = Start-EdzioReceive -Window $Window -TimeoutSec $TimeoutSec
+        'code ' + $code
+    }
+
+    return $results.ToArray()
+}
+
+function Save-EdzioCrashEvidence {
+    <#
+    .SYNOPSIS
+    Saves the crash evidence for Edzio.Desktop.exe to a new folder and returns its path.
+    .DESCRIPTION
+    Writes the Application event log entries (providers Application Error,
+    Windows Error Reporting and .NET Runtime) that name Edzio.Desktop since
+    Since to events.txt. Copies the Report.wer file of each AppCrash_Edzio.Desktop*
+    folder that changed since Since, from ReportArchive and ReportQueue under
+    %LOCALAPPDATA% and %ProgramData% (Microsoft\Windows\WER). It does not delete
+    or move the original evidence.
+    With -WaitSec, the function first waits up to that time for a WER report,
+    because Windows writes it some seconds after the crash.
+    .EXAMPLE
+    $path = Save-EdzioCrashEvidence -Since $start -OutDir C:\Temp\run1 -WaitSec 30
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][datetime]$Since,
+        [Parameter(Mandatory = $true)][string]$OutDir,
+        [int]$WaitSec = 0,
+        [string[]]$WerRoot = @(
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER\ReportArchive'),
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER\ReportQueue'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportArchive'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportQueue'))
+    )
+    $findReports = {
+        $found = New-Object System.Collections.Generic.List[object]
+        foreach ($root in $WerRoot) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'AppCrash_Edzio.Desktop*' -ErrorAction SilentlyContinue)) {
+                $report = Join-Path $dir.FullName 'Report.wer'
+                if (-not (Test-Path -LiteralPath $report)) { continue }
+                $item = Get-Item -LiteralPath $report -ErrorAction SilentlyContinue
+                if ($null -ne $item -and ($item.LastWriteTime -ge $Since -or $dir.LastWriteTime -ge $Since)) {
+                    $found.Add([pscustomobject]@{ Folder = $dir.FullName; Name = $dir.Name; Report = $report })
+                }
+            }
+        }
+        return , $found.ToArray()
+    }
+
+    $reports = & $findReports
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($reports.Count -eq 0 -and $watch.Elapsed.TotalSeconds -lt $WaitSec) {
+        Start-Sleep -Seconds 1
+        $reports = & $findReports
+    }
+
+    $target = Join-Path $OutDir ('crash-evidence-' + (Get-Date).ToString('yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add(('Edzio.Desktop crash evidence since {0:yyyy-MM-dd HH:mm:ss}' -f $Since))
+    $events = @(Get-WinEvent -FilterHashtable @{
+            LogName      = 'Application'
+            ProviderName = @('Application Error', 'Windows Error Reporting', '.NET Runtime')
+            StartTime    = $Since
+        } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Edzio\.Desktop' })
+    if ($events.Count -eq 0) {
+        $lines.Add('No matching Application event log entries.')
+    }
+    foreach ($event in $events) {
+        $lines.Add('----')
+        $lines.Add(('{0:yyyy-MM-dd HH:mm:ss} | {1} | id {2}' -f $event.TimeCreated, $event.ProviderName, $event.Id))
+        $lines.Add([string]$event.Message)
+    }
+    $lines.Add('----')
+    $lines.Add('WER report folders:')
+    if ($reports.Count -eq 0) { $lines.Add('none found') }
+    foreach ($report in $reports) {
+        $lines.Add($report.Folder)
+        $copy = Join-Path $target $report.Name
+        New-Item -ItemType Directory -Path $copy -Force | Out-Null
+        Copy-Item -LiteralPath $report.Report -Destination $copy -ErrorAction SilentlyContinue
+    }
+    [System.IO.File]::WriteAllLines((Join-Path $target 'events.txt'), $lines.ToArray(), (New-Object System.Text.UTF8Encoding($true)))
+    return $target
 }
 
 Export-ModuleMember -Function @(
@@ -638,5 +935,7 @@ Export-ModuleMember -Function @(
     'Start-EdzioReceive',
     'Wait-EdzioReceiveComplete',
     'Start-EdzioSend',
-    'Wait-EdzioSendComplete'
+    'Wait-EdzioSendComplete',
+    'Invoke-EdzioPageSmoke',
+    'Save-EdzioCrashEvidence'
 )
