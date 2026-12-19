@@ -2,7 +2,7 @@
 
 **Issue:** #13
 **Date:** 2026-12-19
-**Status:** Design (the headless mode has its own spec, which waits for owner approval)
+**Status:** Design. The owner approved the headless mode spec on 2026-12-19 and added the UI smoke suite requirement (section 7) the same day.
 
 ## Why
 
@@ -12,9 +12,12 @@ Agents verify desktop changes by building and reading code. Nobody runs a real t
 
 An agent can send a folder of test files from the host to the VM and back, over LAN-direct and over WebRTC, and attach both log files to the PR. The `testing-edzio` and `debugging-edzio` skills describe the harness.
 
+The owner added a requirement on 2026-12-19: the PR also shows a passing run of the UI smoke suite (section 7) on the host and in the VM.
+
 ## Goals
 
-- Drive the real published `Edzio.Desktop.exe` on both machines through UI Automation (UIA). The test covers the same code path a user takes: Home, Receive, Send, file picker, pairing code.
+- Prove after each change that the real interface still works. The UI smoke suite drives the published `Edzio.Desktop.exe` on both machines through UI Automation (UIA): every page, the real file picker, and one transfer that a user starts in the UI.
+- Run fast transfer loops with the headless CLI where the UI adds nothing: the Done-when transfers and nested folders.
 - Prove which transport carried each transfer from the log line `Channel established: <type>`, on both machines.
 - Verify every received file by SHA-256 against the source.
 - Leave the VM as the harness found it: the NIC goes back to bridged after a WebRTC run, also when the run fails.
@@ -22,7 +25,7 @@ An agent can send a folder of test files from the host to the VM and back, over 
 
 ## Non-goals
 
-- Specifying the test-only headless send/receive mode. It has a separate spec (`2026-12-19-headless-transfer-mode-design.md`), which the owner approved on 2026-12-19. The harness uses it for the VM-to-host WebRTC scenario and for nested folders.
+- Specifying the test-only headless send/receive mode. It has a separate spec (`2026-12-19-headless-transfer-mode-design.md`), which the owner approved on 2026-12-19. The harness uses it for fast transfer loops: the Done-when senders, the forced VM-to-host WebRTC leg and nested folders. It does not replace the UI smoke suite.
 - Running in CI. The harness needs this PC and its VM.
 - Instant (nearby-device) send. It needs an Accept click on the receiver. The UIA layer gets the AutomationIds for it, but the transfer scenarios use the pairing-code flow, because that flow runs `TransferChannelNegotiator` and so covers both transports.
 - Nested folders. The Send page picks files only (`FilePicker.PickMultipleAsync`, `SendViewModel.cs:117`), and drag-and-drop skips folders (`SendPage.xaml.cs:33`). The harness sends a flat folder by picking every file in it.
@@ -39,7 +42,7 @@ An agent can send a folder of test files from the host to the VM and back, over 
 2. **Test-only headless mode that calls `Edzio.Core` directly.** Faster and steadier, and it can send nested folders. It does not cover the desktop UI, and the issue says to build it only after its spec is approved. It is specified separately as a later addition.
 3. **Drive the app through simulated mouse clicks and keystrokes.** Rejected. It depends on screen coordinates and window focus, and it breaks when the VM or host window moves.
 
-The harness combines approaches 1 and 2. In every Done-when run the sender is `Edzio.TransferCli` and the receiver is the desktop app, driven through UIA. The sender avoids the UI because of the native file picker (section 7).
+The harness combines approaches 1 and 2. The UI smoke suite (section 7) uses only the real UI on both machines, including the file picker. In the Done-when runs the sender is `Edzio.TransferCli` and the receiver is the desktop app, driven through UIA. These runs repeat 4 transfers over 2 transports, and the CLI keeps them fast and lets the VM-to-host leg force WebRTC.
 
 ## Design
 
@@ -65,7 +68,9 @@ All scripts run in Windows PowerShell 5.1 or PowerShell 7 on the host. Scripts t
 | Script | Purpose |
 | ------ | ------- |
 | `VmHarness.psm1` | Shared host-side functions: find `VBoxManage.exe`, run guest commands, copy files to and from the guest, read the guest IP from `/VirtualBox/GuestInfo/Net/0/V4/IP`, start a guest program in the logged-in user's session, switch the NIC, take screenshots. |
-| `EdzioUia.psm1` | UIA functions shared by host and guest: start and stop the app, wait for an element by AutomationId, click, set text, read text. It can also drive the Windows file-open dialog, but only the optional picker test uses that. |
+| `EdzioUia.psm1` | UIA functions shared by host and guest: start and stop the app, wait for an element by AutomationId, click, set text, read text, drive the Windows file-open dialog, and run the page checks of the UI smoke suite. |
+| `Test-HostUia.ps1` | Runs the page checks on the host only. Needs no VM and no password. |
+| `Invoke-UiSmoke.ps1` | Runs the UI smoke suite: page checks on the host and in the VM, then one transfer started in the UI. |
 | `Invoke-GuestUia.ps1` | Runs inside the VM. Takes one action (`Receive`, `Send`, `ReadDownloadLocation`, ...), runs it through `EdzioUia.psm1`, and writes a JSON result file. |
 | `Publish-Harness.ps1` | Publishes the exe (`scripts/publish-desktop.ps1 -SkipTests`), copies it to the host harness folder and to the VM desktop. |
 | `Start-Edzio.ps1` | Starts the app on the host, on the VM, or on both. Stops harness-owned instances first. |
@@ -93,7 +98,7 @@ Scripts read the password from `$env:VM_PASS` only. OpenChamber's secret tool in
 
 The owner approved the headless mode on 2026-12-19, including an opt-in `TransferPathOptions` on the negotiator. So in the VM-to-host WebRTC scenario the guest sends with `Edzio.TransferCli send --transport webrtc`, and the host receives through the UI. The other three scenarios send with `--transport auto`, so the negotiator makes its own choice and the channel-type assertion checks it. This needs no elevated command in the guest. A guest firewall rule that blocks TCP for a second copy of the exe was considered and dropped: it needs an elevated `guestcontrol` session, which is not guaranteed. The channel-type assertion stays as the final check.
 
-### 6. One scenario, step by step
+### 6. One Done-when scenario, step by step
 
 1. Restart the receiver app from a fresh launch.
 2. On the receiver: read the download folder from `SettingsDownloadLocationEntry`, go back to Home, click `HomeReceiveButton`, and wait for `ReceivePairingCodeLabel`.
@@ -102,13 +107,24 @@ The owner approved the headless mode on 2026-12-19, including an opt-in `Transfe
 5. Hash the received files on the receiver and compare them with the source manifest.
 6. Collect the logs. Assert that both logs show `Channel established: TcpTransferChannel` (LAN) or `Channel established: MultiWebRtcChannel` (WebRTC).
 
-### 7. Native file picker
+### 7. UI smoke suite
 
-During development the app crashed after the Windows file picker closed (combase.dll, 0x80004005, no line in the Edzio log). The cause is out of scope for #13, and this work does not investigate or fix it.
+`Invoke-UiSmoke.ps1` proves that the real interface works after a change. It uses no CLI. Every check is required, and any failure fails the suite. There is no opt-out switch.
 
-- Done-when runs never open the picker. Files reach the sender through `Edzio.TransferCli` arguments.
-- One optional scenario, `picker-lan-HostToVm`, sends through the desktop Send page and the picker. It runs only with `Invoke-RoundTrip.ps1 -IncludePickerTest`, and its result never changes the exit code. `Test-HostUia.ps1 -IncludePicker` runs the same check on the host.
-- An agent who sees the crash several times, and also outside UIA-driven picker use, reports the occurrences, conditions and evidence paths to the lead or the owner. The agent does not open an issue.
+1. **Page checks, on the host and then in the VM.** On each machine, start the app from a fresh launch and check each page:
+   - **Home:** the Send, Receive and Settings buttons are present.
+   - **Settings:** the download location is an existing folder, and the signaling URL and build info are not empty. Back to Home.
+   - **Send:** click `SendPickFilesButton`, add the 4 test files through the real Windows file picker, and check that `SendSelectedFilesList` shows 4 items. Back to Home.
+   - **Receive:** click `HomeReceiveButton` and get a 6-character pairing code.
+2. **One transfer started in the UI.** Host Send page (files added through the picker) to the VM Receive page, over LAN with the NIC bridged. The suite hashes the received files and checks the `Channel established` line in both logs.
+
+The suite writes `ui-smoke-summary.json` with one entry per check and machine, prints one PASS or FAIL line per check, and exits 1 on any failure. `Test-HostUia.ps1` runs the host page checks alone, with no VM and no password.
+
+After #13 merges, every PR that changes the desktop app runs `Invoke-UiSmoke.ps1` and reports the result in the PR. The `testing-edzio` skill states this rule.
+
+**File picker.** On the Windows 11 host the picker runs in `PickerHost.exe`, not in the app process. The script finds it under the app window and must also handle a dialog owned by the app process, because the Windows 10 VM is not checked yet. The script enters all full file paths in one step and then clicks Open. A script that changed folder first and then picked the files crashed the app 3 times out of 3. With full paths in one step, 3 runs out of 3 passed on the host. The one-step approach must also pass in the VM. If the picker step is not reliable, fix the script. Do not remove or skip the check.
+
+**Crash after the picker closes.** This is bug #28 (combase.dll, 0x80004005, no line in the Edzio log). #13 does not fix it. When the app process exits during or after a picker step, the suite fails that check with `app exited after the file picker (see #28)`, saves the crash evidence (Application event log entries and the WER report folders for `Edzio.Desktop.exe`) to the run folder, and prints the evidence path. The agent reports each occurrence to the lead and does not open an issue.
 
 ## Rulings
 
@@ -117,9 +133,11 @@ During development the app crashed after the Windows file picker closed (combase
 - Ruling: the harness deletes the files it received after it verifies them — they are its own random files and would otherwise pile up in Downloads on both machines — cost if wrong: an option to keep them.
 - Ruling: the host copy of the exe lives in `%LOCALAPPDATA%\EdzioHarness\app\` and the VM copy replaces `C:\Users\vboxuser\Desktop\Edzio.Desktop.exe` — a stable path keeps Windows Firewall rules valid between runs — cost if wrong: a firewall prompt on a new path.
 - Ruling: each scenario starts both apps from a fresh launch — a fresh launch makes the log section for one scenario easy to cut and avoids state left by the singleton `ReceiveViewModel` — cost if wrong: about 10 s per scenario.
+- Ruling: the UI smoke transfer runs host to VM over LAN — it is the fastest leg, and the VM page checks already run the picker on Windows 10 — cost if wrong: add a VM-to-host UI transfer, about 1 minute per run.
+- Ruling: "a PR that changes the desktop app" means a PR that changes `src/Edzio.Desktop/`, or Core code that the desktop app calls, in a way a user can see — the owner's words were "desktop-feature PR" — cost if wrong: the rule is edited in one skill file.
 - Ruling: logs attached to the PR go in a secret gist, with public IP addresses masked — the repo is public, SIPSorcery logs include the home public IP in server-reflexive candidates, and multi-MB logs do not belong in git history — cost if wrong: move the files into the repo.
 
 ## Left to the builder
 
-- Exact UIA tree paths for the WinUI file-open dialog, for the optional picker test. Verify them on both Windows versions (host Windows 11, VM Windows 10).
+- Exact UIA tree paths for the file-open dialog. Verify them on both Windows versions (host Windows 11, VM Windows 10).
 - Timeouts for each wait. Start generous (LAN 60 s, WebRTC 180 s) and tighten from measured runs.
