@@ -89,7 +89,7 @@ TransferSession.SendAsync/ReceiveAsync
 
 - `Edzio.Core.Tests/Transfer/ByteFormatterTests.cs` — unit tests for byte/rate/duration formatting at boundary values (0, <1KB, exact MB, >1GB, sub-second/multi-minute durations).
 - `Edzio.Core.Tests/Transfer/TransferRateTrackerTests.cs` — unit tests for: first sample (no rate yet), rate after two samples with known elapsed time, ETA calculation, zero-total-bytes edge case.
-- Desktop (ViewModel/XAML) changes: no automated test project exists for Desktop; verified via `dotnet build src/Edzio.Desktop/... -f net10.0-windows10.0.19041.0` (0 errors) plus a manual smoke-test pass (send+receive a real file, confirm labels, live-uppercase, drag-drop, no duplicate text) — recorded in `progress.md`, not automated.
+- Desktop (ViewModel/XAML) changes: no automated test project exists for Desktop; verified via `dotnet build src/Edzio.Desktop/... -f net10.0-windows10.0.19041.0` (0 errors) plus a manual smoke-test pass (send+receive a real file, confirm labels, live-uppercase, drag-drop, no duplicate text) — manual, not automated (tracked in issue #19).
 - Full solution regression: `dotnet test Edzio.slnx` must stay green (35 Core tests + new tests, 6 SignalingServer tests, 2 skipped WebRTC integration tests expected).
 
 ## File-level plan (for implementation)

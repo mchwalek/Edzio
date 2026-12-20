@@ -217,6 +217,6 @@ Primary use case: a non-technical user (e.g., a grandparent) sends large files l
 
 ---
 
-## Key Decisions (Documented in decisions.md)
+## Key Decisions (Documented in docs/architecture-decisions.md)
 
-See `decisions.md` for the rationale behind each major decision made during design.
+See `docs/architecture-decisions.md` for the rationale behind each major decision made during design.

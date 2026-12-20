@@ -113,4 +113,4 @@ The desktop app uses a default signaling URL (`SettingsViewModel.DefaultSignalin
 
 ## More
 
-`AGENTS.md` has the conventions and a longer description of the code. `decisions.md` records the design decisions as numbered ADRs. Older entries carry a status note where later work changed them, for example the LAN-direct transport (ADR-019) and the striped WebRTC channel (ADR-020).
+`AGENTS.md` has the conventions and a longer description of the code. `docs/architecture-decisions.md` records the design decisions as numbered ADRs. Older entries carry a status note where later work changed them, for example the LAN-direct transport (ADR-019) and the striped WebRTC channel (ADR-020).
