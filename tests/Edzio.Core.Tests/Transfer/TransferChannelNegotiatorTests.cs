@@ -77,6 +77,63 @@ public class TransferChannelNegotiatorTests
         (await receiver.ReceiveAsync(cts.Token)).Should().Equal(payload);
     }
 
+    // Regression for #32: a LAN leg that ends without an authenticated channel
+    // (here: it faults, as the receiver's accept did in the VM round trip) must
+    // not win the race. The receiver has to stay on the WebRTC leg.
+    [Theory(Timeout = 10000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Race_WhenLanLegFailsBeforeWebRtcOpens_WebRtcWins(bool lanCancelled)
+    {
+        var webRtc = new StubChannel();
+        var lanFailed = new TaskCompletionSource<ITransferChannel>();
+        var webRtcOpen = new TaskCompletionSource();
+        var raceTask = TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            _ => lanFailed.Task, webRtc, _ => webRtcOpen.Task, logger: null, CancellationToken.None);
+
+        if (lanCancelled) lanFailed.SetCanceled(); else lanFailed.SetException(new IOException("handshake failed"));
+        await Task.Delay(200); // the old code decided the race right here
+        raceTask.IsCompleted.Should().BeFalse("a failed LAN leg must not end the negotiation");
+        webRtc.Disposed.Should().BeFalse();
+
+        webRtcOpen.SetResult();
+        (await raceTask).Should().BeSameAs(webRtc);
+        webRtc.Disposed.Should().BeFalse();
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task Race_WhenLanLegAuthenticates_LanWinsAndWebRtcIsDisposed()
+    {
+        var webRtc = new StubChannel();
+        var lan = new StubChannel();
+        var result = await TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            _ => Task.FromResult<ITransferChannel>(lan), webRtc,
+            ct => Task.Delay(Timeout.Infinite, ct), logger: null, CancellationToken.None);
+
+        result.Should().BeSameAs(lan);
+        webRtc.Disposed.Should().BeTrue();
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task Race_WhenBothLegsFail_ThrowsTheWebRtcFailure()
+    {
+        var webRtc = new StubChannel();
+        var act = () => TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            _ => Task.FromException<ITransferChannel>(new IOException("lan")), webRtc,
+            _ => Task.FromException(new InvalidOperationException("webrtc")), logger: null, CancellationToken.None);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("webrtc");
+    }
+
+    private sealed class StubChannel : ITransferChannel
+    {
+        public bool Disposed { get; private set; }
+        public Task SendAsync(byte[] data, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<byte[]> ReceiveAsync(CancellationToken ct = default) => Task.FromResult(Array.Empty<byte>());
+        public Task WaitForOpenAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task FlushAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }
+    }
     [Fact(Timeout = 30000)]
     public async Task SctpBurstPeriodPatch_AppliesOnConnectedPeerConnection()
     {
