@@ -320,8 +320,16 @@ function Copy-ToGuest {
     )
 
     New-GuestDirectory -GuestDirectory $GuestDirectory
-    $vboxArguments = @('guestcontrol', $script:VmName, 'copyto')
-    if ($Recurse) { $vboxArguments += '--recursive' }
+    if (-not $Recurse) {
+        # Live evidence: "--target-directory" with a file failed ("Destination ... already exists and is a
+        # directory"). A file copy gets the full destination file path.
+        foreach ($file in $Source) {
+            $guestFile = '{0}\{1}' -f $GuestDirectory.TrimEnd('\'), (Split-Path -Leaf $file)
+            Invoke-VBoxManage -Arguments @('guestcontrol', $script:VmName, 'copyto', $file, $guestFile) -UsePassword | Out-Null
+        }
+        return
+    }
+    $vboxArguments = @('guestcontrol', $script:VmName, 'copyto', '--recursive')
     $vboxArguments += @('--target-directory', $GuestDirectory) + @($Source)
     Invoke-VBoxManage -Arguments $vboxArguments -UsePassword | Out-Null
 }
@@ -346,8 +354,14 @@ function Copy-FromGuest {
         New-Item -ItemType Directory -Path $HostDirectory -Force | Out-Null
     }
     $fullHostDirectory = (Resolve-Path -LiteralPath $HostDirectory).ProviderPath
-    $vboxArguments = @('guestcontrol', $script:VmName, 'copyfrom')
-    if ($Recurse) { $vboxArguments += '--recursive' }
+    if (-not $Recurse) {
+        foreach ($path in $GuestPath) {
+            $hostFile = Join-Path $fullHostDirectory (($path -split '[\\/]')[-1])
+            Invoke-VBoxManage -Arguments @('guestcontrol', $script:VmName, 'copyfrom', $path, $hostFile) -UsePassword | Out-Null
+        }
+        return
+    }
+    $vboxArguments = @('guestcontrol', $script:VmName, 'copyfrom', '--recursive')
     $vboxArguments += @('--target-directory', $fullHostDirectory) + @($GuestPath)
     Invoke-VBoxManage -Arguments $vboxArguments -UsePassword | Out-Null
 }

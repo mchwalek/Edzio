@@ -502,7 +502,27 @@ Describe 'Wait-GuestFile' {
 }
 
 Describe 'Copy-ToGuest and Copy-FromGuest' {
-    It 'Copy-ToGuest creates the guest folder and copies with --target-directory' {
+    It 'Copy-ToGuest copies a single file to the full guest file path' {
+        Mock -ModuleName VmHarness Invoke-VBoxManage {
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Copy-ToGuest -Source 'C:\build\Edzio.Desktop.exe' -GuestDirectory 'C:\Users\vboxuser\Desktop'
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
+            $UsePassword -and (($Arguments -join '|') -eq 'guestcontrol|Win10|copyto|C:\build\Edzio.Desktop.exe|C:\Users\vboxuser\Desktop\Edzio.Desktop.exe')
+        }
+    }
+
+    It 'Copy-ToGuest with -Recurse keeps --target-directory for folders' {
+        Mock -ModuleName VmHarness Invoke-VBoxManage {
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Copy-ToGuest -Source 'C:\cli\native' -GuestDirectory 'C:\Users\vboxuser\EdzioHarness\cli' -Recurse
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
+            $UsePassword -and (($Arguments -join '|') -eq 'guestcontrol|Win10|copyto|--recursive|--target-directory|C:\Users\vboxuser\EdzioHarness\cli|C:\cli\native')
+        }
+    }
+
+    It 'Copy-ToGuest creates the guest folder and copies each file to its own guest path' {
         Mock -ModuleName VmHarness Invoke-VBoxManage {
             [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
         }
@@ -511,8 +531,23 @@ Describe 'Copy-ToGuest and Copy-FromGuest' {
             $UsePassword -and (($Arguments -join '|') -eq 'guestcontrol|Win10|mkdir|--parents|C:\Users\vboxuser\EdzioHarness')
         }
         Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
-            $UsePassword -and (($Arguments -join '|') -eq 'guestcontrol|Win10|copyto|--target-directory|C:\Users\vboxuser\EdzioHarness|C:\a.txt|C:\b.txt')
+            $UsePassword -and (($Arguments -join '|') -eq 'guestcontrol|Win10|copyto|C:\a.txt|C:\Users\vboxuser\EdzioHarness\a.txt')
         }
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
+            $UsePassword -and (($Arguments -join '|') -eq 'guestcontrol|Win10|copyto|C:\b.txt|C:\Users\vboxuser\EdzioHarness\b.txt')
+        }
+    }
+
+    It 'Copy-FromGuest copies a single file to the full host file path' {
+        Mock -ModuleName VmHarness Invoke-VBoxManage {
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        $global:VmHarnessTestTarget = Join-Path $TestDrive 'one'
+        Copy-FromGuest -GuestPath 'C:\Users\vboxuser\x\code.txt' -HostDirectory $global:VmHarnessTestTarget
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
+            $UsePassword -and (($Arguments -join '|') -eq ('guestcontrol|Win10|copyfrom|C:\Users\vboxuser\x\code.txt|' + (Join-Path $global:VmHarnessTestTarget 'code.txt')))
+        }
+        Remove-Variable -Name VmHarnessTestTarget -Scope Global
     }
 
     It 'Copy-FromGuest adds --recursive with -Recurse' {
