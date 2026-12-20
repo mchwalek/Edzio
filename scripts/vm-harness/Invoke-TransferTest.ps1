@@ -41,6 +41,10 @@ Mask public IP addresses in the collected logs.
 .PARAMETER PassThru
 Return the result object and do not exit. Invoke-RoundTrip.ps1 and
 Invoke-UiSmoke.ps1 use it.
+.PARAMETER RestoreNicFirst
+For a WebRtc scenario that Invoke-RoundTrip.ps1 runs with the VM NIC on NAT.
+When the script is stopped (Ctrl+C), the finally block restores the NIC to
+bridged before the slow cleanup. A normal end or a failure does not touch the NIC.
 .PARAMETER WhatIf
 Print the plan and the prerequisites. Run nothing that needs VM_PASS.
 .EXAMPLE
@@ -57,6 +61,7 @@ param(
     [switch]$UiSender,
     [switch]$Redact,
     [switch]$PassThru,
+    [switch]$RestoreNicFirst,
     [switch]$WhatIf
 )
 
@@ -127,6 +132,7 @@ $extra = [ordered]@{
     cliExitCode     = $null
     cliDone         = $null
     crashEvidence   = $null
+    crashMachine    = $null
     logCollection   = $null
 }
 $startTime = Get-Date
@@ -137,6 +143,9 @@ $durationSec = 0
 $hostApp = $null
 $hostWindow = $null
 $step = 'setup'
+# True until the try block ends or fails with an exception. Still true in the finally block after Ctrl+C.
+$interrupted = $true
+$senderFailed = $false
 
 function Add-Problem {
     param([string]$Text)
@@ -145,27 +154,19 @@ function Add-Problem {
 }
 
 function Save-HostCrash {
-    # Saves host crash evidence to OutDir and records the path.
-    try {
-        $path = Save-EdzioCrashEvidence -Since $startTime -OutDir $outFull -WaitSec 30
-        $extra.crashEvidence = $path
-        Write-Host ('[transfer] CRASH host evidence: {0} (see #28)' -f $path)
-    }
-    catch {
-        Write-Step ('crash evidence could not be saved: {0}' -f $_.Exception.Message)
-    }
+    # Saves host crash evidence to OutDir and records it. A failed save is recorded as "(not saved: ...)".
+    $path = Invoke-CrashEvidenceSave -Save { Save-EdzioCrashEvidence -Since $startTime -OutDir $outFull -WaitSec 30 }
+    $extra.crashEvidence = $path
+    $extra.crashMachine = 'host'
+    Write-Host ('[transfer] CRASH host evidence: {0} (see #28)' -f $path)
 }
 
 function Save-GuestCrash {
     param([string]$RequestId)
-    try {
-        $path = Copy-GuestCrashEvidence -RequestId $RequestId -HostDirectory (Join-Path $outFull 'vm-crash')
-        $extra.crashEvidence = $path
-        Write-Host ('[transfer] CRASH vm evidence: {0} (see #28)' -f $path)
-    }
-    catch {
-        Write-Step ('VM crash evidence could not be copied: {0}' -f $_.Exception.Message)
-    }
+    $path = Invoke-CrashEvidenceSave -Save { Copy-GuestCrashEvidence -RequestId $RequestId -HostDirectory (Join-Path $outFull 'vm-crash') }
+    $extra.crashEvidence = $path
+    $extra.crashMachine = 'vm'
+    Write-Host ('[transfer] CRASH vm evidence: {0} (see #28)' -f $path)
 }
 
 function Test-HostAppExited {
@@ -249,12 +250,13 @@ try {
         }
         catch {
             if (Test-HostAppExited) {
-                Add-Problem 'app exited after the file picker (see #28)'
+                Add-Problem 'app exited during the send (see #28 if it followed the file picker)'
                 Save-HostCrash
             }
             else {
                 Add-Problem ('host UI sender: {0}' -f $_.Exception.Message)
             }
+            $senderFailed = $true
         }
     }
     else {
@@ -264,12 +266,13 @@ try {
         if (-not $send.ok) {
             $crash = $send.PSObject.Properties['crashEvidence']
             if ($null -ne $crash -and $null -ne $crash.Value) {
-                Add-Problem 'app exited after the file picker (see #28)'
+                Add-Problem 'app exited during the send (see #28 if it followed the file picker)'
                 Save-GuestCrash -RequestId $send.requestId
             }
             else {
                 Add-Problem ('VM UI sender: {0}' -f $send.error)
             }
+            $senderFailed = $true
         }
         else {
             Write-Step 'VM Send page shows "Transfer complete!"'
@@ -278,8 +281,18 @@ try {
 
     # 4. Receiver completion.
     $step = 'receiver completion'
+    if ($problems.Count -gt 0) { $senderFailed = $true }
+    # When the sender already failed, the receiver gets a short wait only.
+    $failedWaitSec = 15
+    $receiverWaitSec = $TimeoutSec + 30
+    $guestWaitSec = $TimeoutSec + 90
+    if ($senderFailed) {
+        $receiverWaitSec = $failedWaitSec
+        $guestWaitSec = $failedWaitSec
+        Write-Step ('the sender failed, so the receiver wait is {0} s' -f $failedWaitSec)
+    }
     if ($Direction -eq 'HostToVm') {
-        $final = Wait-GuestUiaResult -Request $receiveRequest -Kind result -TimeoutSec ($TimeoutSec + 90)
+        $final = Wait-GuestUiaResult -Request $receiveRequest -Kind result -TimeoutSec $guestWaitSec
         if ($final.ok) {
             Write-Step 'VM Receive page shows "Transfer Complete!"'
         }
@@ -296,7 +309,7 @@ try {
     }
     else {
         try {
-            Wait-EdzioReceiveComplete -Window $hostWindow -TimeoutSec ($TimeoutSec + 30)
+            Wait-EdzioReceiveComplete -Window $hostWindow -TimeoutSec $receiverWaitSec
             Write-Step 'host Receive page shows "Transfer Complete!"'
         }
         catch {
@@ -318,11 +331,20 @@ try {
     $hashProblems = @(Compare-FileHashMap -Expected $sourceHashes -Actual $actual)
     foreach ($problem in $hashProblems) { Add-Problem ('received files on the {0}: {1}' -f $receiverSide, $problem) }
     if ($hashProblems.Count -eq 0) { Write-Step ('all {0} received files match the source hashes' -f $FileNames.Count) }
+    $interrupted = $false
 }
 catch {
+    $interrupted = $false
     Add-Problem ('{0} failed: {1}' -f $step, $_.Exception.Message)
 }
 finally {
+    if ($interrupted -and $RestoreNicFirst) {
+        # Ctrl+C: the NIC comes before screenshots and the guest app stop, which are slow.
+        Write-Step 'interrupted: restore the VM NIC to bridged first'
+        $nicResult = Invoke-NicRestoreFirst
+        if ($nicResult.NicRestored) { Write-Step ('the VM NIC is bridged again, guest IP {0}' -f $nicResult.Ip) }
+        else { Write-Step ('FAILED to restore the VM NIC: {0}. Run Set-VmNetworkMode.ps1 -Mode Bridged.' -f $nicResult.Error) }
+    }
     if ($durationSec -eq 0) { $durationSec = $watch.Elapsed.TotalSeconds }
     if ($problems.Count -gt 0) {
         foreach ($line in @(Save-ScenarioScreenshot -OutDir $outFull)) { Write-Step $line }

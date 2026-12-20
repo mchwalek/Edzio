@@ -99,7 +99,7 @@ function Invoke-Scenario {
     param([string]$TransportName, [string]$Direction, [string]$SourceFolder, [string[]]$FileNames)
     $folder = Join-Path $outFull (Get-ScenarioName -Transport $TransportName -Direction $Direction)
     $result = @(& $transferScript -Transport $TransportName -Direction $Direction -SourceFolder $SourceFolder -FileNames $FileNames `
-            -OutDir $folder -Redact:$Redact -PassThru) | Select-Object -Last 1
+            -OutDir $folder -Redact:$Redact -RestoreNicFirst:($TransportName -eq 'WebRtc') -PassThru) | Select-Object -Last 1
     if ($null -eq $result) { throw 'Invoke-TransferTest.ps1 returned no result' }
     return $result
 }
@@ -162,38 +162,43 @@ try {
             if ($null -eq $vmToHost) { Add-ScenarioResult (New-SkippedTransferResult -Transport $transportName -Direction VmToHost -Reason $reason) }
         }
         finally {
-            # Delete the received files on both machines.
-            if ($names.Count -gt 0) {
-                if ($null -ne $hostToVm -and -not [string]::IsNullOrEmpty([string]$hostToVm.receivedFolder)) {
-                    try {
-                        Invoke-GuestUiaAction -Action DeleteFiles -Data @{ folder = [string]$hostToVm.receivedFolder; fileNames = $names } -Mode Hidden | Out-Null
-                        Write-Step ('{0}: deleted the received files in the guest folder {1}' -f $transportName, $hostToVm.receivedFolder)
+            # The NIC comes first: the guest cleanup is slow, and a second Ctrl+C there must not leave the NIC on NAT.
+            $cleanup = {
+                # Delete the received files on both machines.
+                if ($names.Count -gt 0) {
+                    if ($null -ne $hostToVm -and -not [string]::IsNullOrEmpty([string]$hostToVm.receivedFolder)) {
+                        try {
+                            Invoke-GuestUiaAction -Action DeleteFiles -Data @{ folder = [string]$hostToVm.receivedFolder; fileNames = $names } -Mode Hidden | Out-Null
+                            Write-Step ('{0}: deleted the received files in the guest folder {1}' -f $transportName, $hostToVm.receivedFolder)
+                        }
+                        catch {
+                            Write-Step ('{0}: delete the received files in the guest failed: {1}' -f $transportName, $_.Exception.Message)
+                        }
                     }
-                    catch {
-                        Write-Step ('{0}: delete the received files in the guest failed: {1}' -f $transportName, $_.Exception.Message)
+                    $returnedFolderProperty = $null
+                    if ($null -ne $vmToHost) { $returnedFolderProperty = $vmToHost.PSObject.Properties['receivedFolder'] }
+                    if ($null -ne $returnedFolderProperty -and -not [string]::IsNullOrEmpty([string]$returnedFolderProperty.Value)) {
+                        foreach ($name in $names) {
+                            Remove-Item -LiteralPath (Join-Path ([string]$returnedFolderProperty.Value) $name) -Force -ErrorAction SilentlyContinue
+                        }
+                        Write-Step ('{0}: deleted the received files in the host folder {1}' -f $transportName, $returnedFolderProperty.Value)
                     }
                 }
-                $returnedFolderProperty = $null
-                if ($null -ne $vmToHost) { $returnedFolderProperty = $vmToHost.PSObject.Properties['receivedFolder'] }
-                if ($null -ne $returnedFolderProperty -and -not [string]::IsNullOrEmpty([string]$returnedFolderProperty.Value)) {
-                    foreach ($name in $names) {
-                        Remove-Item -LiteralPath (Join-Path ([string]$returnedFolderProperty.Value) $name) -Force -ErrorAction SilentlyContinue
-                    }
-                    Write-Step ('{0}: deleted the received files in the host folder {1}' -f $transportName, $returnedFolderProperty.Value)
-                }
+                if (Test-Path -LiteralPath $hostSource) { Remove-Item -LiteralPath $hostSource -Recurse -Force -ErrorAction SilentlyContinue }
             }
-            if (Test-Path -LiteralPath $hostSource) { Remove-Item -LiteralPath $hostSource -Recurse -Force -ErrorAction SilentlyContinue }
             if ($transportName -eq 'WebRtc') {
                 Write-Step 'switch the VM NIC back to bridged'
-                try {
-                    Restore-VmNic
-                    $ip = Get-VmIPv4 -ExpectBridged -TimeoutSec 90
-                    Write-Step ('the VM NIC is bridged again, guest IP {0}' -f $ip)
+                $nicResult = Invoke-NicRestoreFirst -Cleanup $cleanup
+                if ($nicResult.NicRestored) {
+                    Write-Step ('the VM NIC is bridged again, guest IP {0}' -f $nicResult.Ip)
                 }
-                catch {
+                else {
                     $nicRestored = $false
-                    Write-Step ('FAILED to restore the VM NIC: {0}. Run Set-VmNetworkMode.ps1 -Mode Bridged.' -f $_.Exception.Message)
+                    Write-Step ('FAILED to restore the VM NIC: {0}. Run Set-VmNetworkMode.ps1 -Mode Bridged.' -f $nicResult.Error)
                 }
+            }
+            else {
+                & $cleanup
             }
         }
     }

@@ -498,7 +498,66 @@ function Test-ScenarioPrerequisite {
     return $checks.ToArray()
 }
 
+function Invoke-CrashEvidenceSave {
+    <#
+    .SYNOPSIS
+    Runs a save or copy action for crash evidence and returns the evidence text.
+    .DESCRIPTION
+    Returns the path that the action returns. When the action throws, returns
+    "(not saved: <error>)", so the caller still records the crash.
+    .EXAMPLE
+    Invoke-CrashEvidenceSave -Save { Save-EdzioCrashEvidence -Since $t -OutDir $d -WaitSec 30 }
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory = $true)][scriptblock]$Save)
+    try {
+        $path = @(& $Save) | Select-Object -Last 1
+        if ([string]::IsNullOrEmpty([string]$path)) { return '(not saved: the save action returned no path)' }
+        return [string]$path
+    }
+    catch {
+        return ('(not saved: {0})' -f $_.Exception.Message)
+    }
+}
+
+function Invoke-NicRestoreFirst {
+    <#
+    .SYNOPSIS
+    Restores the VM NIC to bridged and waits for a bridged guest IP, then runs the slow cleanup.
+    .DESCRIPTION
+    The NIC comes first, so a second Ctrl+C during the cleanup cannot leave the
+    NIC on NAT. Returns { NicRestored; Ip; Error }. A failed restore does not
+    stop the cleanup. A failed cleanup is written as a warning and does not
+    throw.
+    .EXAMPLE
+    $nic = Invoke-NicRestoreFirst -Cleanup { Remove-Item C:\x }
+    #>
+    [CmdletBinding()]
+    param(
+        [scriptblock]$Cleanup,
+        [int]$TimeoutSec = 90
+    )
+    $restored = $true
+    $ip = $null
+    $failure = $null
+    try {
+        Restore-VmNic
+        $ip = Get-VmIPv4 -ExpectBridged -TimeoutSec $TimeoutSec
+    }
+    catch {
+        $restored = $false
+        $failure = $_.Exception.Message
+    }
+    if ($null -ne $Cleanup) {
+        try { & $Cleanup } catch { Write-Warning ('cleanup after the NIC restore failed: {0}' -f $_.Exception.Message) }
+    }
+    return [pscustomobject]@{ NicRestored = $restored; Ip = $ip; Error = $failure }
+}
+
 Export-ModuleMember -Function @(
+    'Invoke-CrashEvidenceSave',
+    'Invoke-NicRestoreFirst',
     'Get-GuestRequestPath',
     'Send-GuestUiaRequest',
     'Wait-GuestUiaResult',

@@ -694,6 +694,7 @@ function Wait-GuestFile {
     <#
     .SYNOPSIS
     Waits until a guest file exists. Returns $true, or $false when the time runs out.
+    Throws at once when guestcontrol reports a login or session error.
     .EXAMPLE
     if (-not (Wait-GuestFile -GuestPath C:\Users\vboxuser\EdzioHarness\results\r1.json -TimeoutSec 120)) { throw 'no result' }
     #>
@@ -708,6 +709,11 @@ function Wait-GuestFile {
     while ($true) {
         $result = Invoke-VBoxManage -Arguments @('guestcontrol', $script:VmName, 'stat', $GuestPath) -UsePassword -AllowFailure
         if ($result.ExitCode -eq 0) { return $true }
+        # A login or session error will not go away: show its text now, not after the timeout.
+        $failureText = Hide-VmPassword (Get-GuestFailureText $result)
+        if ($failureText -match '(?i)authenticat|logon|log on|login|credential|password|guest session|VERR_GSTCTL_(?!GUEST_ERROR)|VERR_ACCESS_DENIED') {
+            throw ('guestcontrol stat failed with a login or session error (exit {0}): {1}' -f $result.ExitCode, $failureText)
+        }
         if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) { return $false }
         Start-Sleep -Seconds 1
     }

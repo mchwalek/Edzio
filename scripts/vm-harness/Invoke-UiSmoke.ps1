@@ -182,6 +182,9 @@ try {
     if ($nic.Mode -ne 'bridged') {
         throw ('the VM NIC is "{0}", not bridged. Run Set-VmNetworkMode.ps1 -Mode Bridged.' -f $nic.Mode)
     }
+    # The lease can be stale after an earlier switch to NAT: wait for a non-10.0.2.* address.
+    $guestIp = Get-VmIPv4 -ExpectBridged -TimeoutSec 90
+    Write-Step ('the VM NIC is bridged, guest IP {0}' -f $guestIp)
     $names = @(New-TestFileSet -Folder $sendFolder -RunId $runId)
     # The result object is the last pipeline object of the script.
     $transfer = @(& (Join-Path $here 'Invoke-TransferTest.ps1') -Transport Lan -Direction HostToVm -SourceFolder $sendFolder `
@@ -190,7 +193,10 @@ try {
     $crash = $transfer.PSObject.Properties['crashEvidence']
     if ($null -ne $crash -and $null -ne $crash.Value) {
         $machine = 'host'
-        if (([string]$crash.Value) -like '*vm-crash*') { $machine = 'vm' }
+        $machineProperty = $transfer.PSObject.Properties['crashMachine']
+        if ($null -ne $machineProperty -and -not [string]::IsNullOrEmpty([string]$machineProperty.Value)) { $machine = [string]$machineProperty.Value }
+        elseif (([string]$crash.Value) -like '*vm-crash*') { $machine = 'vm' }
+        Write-Step ('CRASH {0} ui-transfer: {1}' -f $machine, [string]$crash.Value)
         Add-Crash -Machine $machine -CheckName 'ui-transfer' -EvidencePath ([string]$crash.Value)
     }
     # Delete the received files in the guest.

@@ -474,6 +474,21 @@ Describe 'Wait-GuestFile' {
         }
         Wait-GuestFile -GuestPath 'C:\x.json' -TimeoutSec 0 | Should Be $false
     }
+
+    It 'throws the error text at once on a login error, without the password' {
+        $env:VM_PASS = 'S3cretPw'
+        try {
+            Mock -ModuleName VmHarness Invoke-VBoxManage {
+                [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'The specified user was not able to logon on guest (password S3cretPw)' }
+            }
+            $message = $null
+            try { Wait-GuestFile -GuestPath 'C:\x.json' -TimeoutSec 300 | Out-Null } catch { $message = $_.Exception.Message }
+            $message | Should Match 'not able to logon'
+            $message | Should Not Match 'S3cretPw'
+            Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly
+        }
+        finally { Remove-Item Env:\VM_PASS -ErrorAction SilentlyContinue }
+    }
 }
 
 Describe 'Copy-ToGuest and Copy-FromGuest' {
