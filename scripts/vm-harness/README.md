@@ -109,7 +109,7 @@ Use it for quick loops, for nested folders, and for Core-only changes. It does n
 Every script that takes `-OutDir` writes there:
 
 - `result.json` per scenario (`summary.json` for the round trip, `ui-smoke-summary.json` for the smoke suite).
-- `host\` and `vm\` copies of the logs, and `host-run.log` and `vm-run.log` cut at the start of the run.
+- `host\` and `vm\` copies of the logs, and `host-run.log` and `vm-run.log` cut at the start of the run. Each scenario first moves the old guest logs to `%LOCALAPPDATA%\Edzio\archive`, so the VM clock cannot cut an earlier run into this one.
 - CLI stdout and stderr.
 - `host.png` and `vm.png` when a scenario fails.
 

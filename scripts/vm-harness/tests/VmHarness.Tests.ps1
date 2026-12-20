@@ -584,3 +584,27 @@ Describe 'Get-ClockOffsetSeconds' {
         Get-ClockOffsetSeconds -HostBefore $t -HostAfter $t -Guest $t.AddSeconds(7.5) | Should Be 7.5
     }
 }
+
+Describe 'Move-GuestLogsToArchive' {
+    It 'archives the log files outside the log folder and returns $true when no log file is left' {
+        Mock -ModuleName VmHarness Invoke-GuestProcess {
+            $code = 0
+            if ($Arguments -contains 'dir') { $code = 1 }
+            [pscustomobject]@{ ExitCode = $code; StdOut = ''; StdErr = '' }
+        }
+        (Move-GuestLogsToArchive -RunId 'r1') | Should Be $true
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-GuestProcess -Times 1 -Exactly -ParameterFilter {
+            ($Arguments -join '|') -eq '/c|mkdir|C:\Users\vboxuser\AppData\Local\Edzio\archive\r1'
+        }
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-GuestProcess -Times 1 -Exactly -ParameterFilter {
+            ($Arguments -join '|') -eq '/c|move|/Y|C:\Users\vboxuser\AppData\Local\Edzio\logs\*.log|C:\Users\vboxuser\AppData\Local\Edzio\archive\r1\'
+        }
+    }
+
+    It 'returns $false when a log file is still there' {
+        Mock -ModuleName VmHarness Invoke-GuestProcess {
+            [pscustomobject]@{ ExitCode = 0; StdOut = 'edzio-2026-12-20.log'; StdErr = '' }
+        }
+        (Move-GuestLogsToArchive -RunId 'r2') | Should Be $false
+    }
+}

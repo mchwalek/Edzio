@@ -142,6 +142,7 @@ $watch = [System.Diagnostics.Stopwatch]::StartNew()
 $durationSec = 0
 $hostApp = $null
 $hostWindow = $null
+$vmLogsFresh = $false
 $step = 'setup'
 # True until the try block ends or fails with an exception. Still true in the finally block after Ctrl+C.
 $interrupted = $true
@@ -197,6 +198,9 @@ try {
     $receiveRequest = $null
     Write-Step 'stop the guest app'
     Stop-GuestEdzioApp
+    # Earlier scenarios wrote to the same guest log folder. Archive those logs, so that none of their lines get into this run.
+    $vmLogsFresh = Move-GuestLogsToArchive -RunId ('{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $Scenario)
+    Write-Step ('guest logs archived, log folder empty: {0}' -f $vmLogsFresh)
     if ($Direction -eq 'HostToVm') {
         Write-Step 'start the VM receiver (scheduled task, Receive action)'
         $receiveRequest = Send-GuestUiaRequest -Action Receive -Data @{ restartApp = $true; timeoutSec = $TimeoutSec + 60 } -Mode Interactive
@@ -368,7 +372,7 @@ finally {
 $channelSender = $null
 $channelReceiver = $null
 try {
-    $logs = Invoke-EdzioLogCollection -OutDir $outFull -Since $since -Redact:$Redact
+    $logs = Invoke-EdzioLogCollection -OutDir $outFull -Since $since -VmLogsAreFresh:$vmLogsFresh -Redact:$Redact
     foreach ($line in $logs.Lines) { Write-Step $line }
     $extra.logCollection = ('exit {0}' -f $logs.ExitCode)
     if ($logs.ExitCode -ne 0) { Add-Problem ('Get-EdzioLogs.ps1 exit {0}: a log copy failed (see the [logs] lines)' -f $logs.ExitCode) }

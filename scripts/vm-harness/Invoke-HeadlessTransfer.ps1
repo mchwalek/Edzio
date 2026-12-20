@@ -120,6 +120,7 @@ $startTime = Get-Date
 $since = $startTime.AddSeconds(-5)
 $watch = [System.Diagnostics.Stopwatch]::StartNew()
 $durationSec = 0
+$vmLogsFresh = $false
 $step = 'setup'
 $receiverHandle = $null
 
@@ -149,6 +150,10 @@ function Add-CliResult {
 try {
     Assert-VmPassword
     New-Item -ItemType Directory -Path $outFull -Force | Out-Null
+    # Earlier scenarios wrote to the same guest log folder. Archive those logs, so that none of their lines get into this run.
+    Stop-GuestEdzioApp
+    $vmLogsFresh = Move-GuestLogsToArchive -RunId ('{0}-headless' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Write-Step ('guest logs archived, log folder empty: {0}' -f $vmLogsFresh)
 
     # 1. Source hashes, in the form that the receiver must have.
     $step = 'source hashes'
@@ -266,7 +271,7 @@ finally {
 $channelSender = $null
 $channelReceiver = $null
 try {
-    $logs = Invoke-EdzioLogCollection -OutDir $outFull -Since $since -Redact:$Redact
+    $logs = Invoke-EdzioLogCollection -OutDir $outFull -Since $since -VmLogsAreFresh:$vmLogsFresh -Redact:$Redact
     foreach ($line in $logs.Lines) { Write-Step $line }
     $extra.logCollection = ('exit {0}' -f $logs.ExitCode)
     if ($logs.ExitCode -ne 0) { Add-Problem ('Get-EdzioLogs.ps1 exit {0}: a log copy failed (see the [logs] lines)' -f $logs.ExitCode) }

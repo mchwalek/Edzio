@@ -367,10 +367,12 @@ function Invoke-EdzioLogCollection {
     param(
         [Parameter(Mandatory = $true)][string]$OutDir,
         [Parameter(Mandatory = $true)][datetime]$Since,
+        [switch]$VmLogsAreFresh,
         [switch]$Redact
     )
     $script = Join-Path $PSScriptRoot 'Get-EdzioLogs.ps1'
     $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $script, '-OutDir', $OutDir, '-Since', $Since.ToString('yyyy-MM-dd HH:mm:ss'))
+    if ($VmLogsAreFresh) { $arguments += '-VmLogsAreFresh' }
     if ($Redact) { $arguments += '-Redact' }
     $lines = @(& powershell.exe @arguments 2>&1 | ForEach-Object { [string]$_ })
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = $lines }

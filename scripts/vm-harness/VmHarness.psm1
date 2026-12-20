@@ -318,6 +318,32 @@ function Get-GuestClockOffset {
     return (Get-ClockOffsetSeconds -HostBefore $before -HostAfter $after -Guest $parsed)
 }
 
+function Move-GuestLogsToArchive {
+    <#
+    .SYNOPSIS
+    Moves the guest Edzio log files to a new archive folder, so that the next run starts with an empty log folder. Returns $true when no log file is left.
+    .DESCRIPTION
+    Stop the guest app and the guest CLI first. A log of an earlier scenario must not
+    appear in the run log of a later scenario. The guest clock is not synced with the host clock,
+    so a time cut alone can not exclude it.
+    .EXAMPLE
+    $fresh = Move-GuestLogsToArchive -RunId 20261220-153000
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)][string]$RunId
+    )
+
+    $cmd = 'C:\Windows\System32\cmd.exe'
+    $archive = '{0}\archive\{1}' -f (Split-Path -Parent $GuestLogDir), $RunId
+    Invoke-GuestProcess -Exe $cmd -Arguments @('/c', 'mkdir', $archive) -TimeoutSec 30 | Out-Null
+    Invoke-GuestProcess -Exe $cmd -Arguments @('/c', 'move', '/Y', ('{0}\*.log' -f $GuestLogDir), ('{0}\' -f $archive)) -TimeoutSec 60 | Out-Null
+    # "dir /b" exits with 1 when no file matches.
+    $left = Invoke-GuestProcess -Exe $cmd -Arguments @('/c', 'dir', '/b', ('{0}\*.log' -f $GuestLogDir)) -TimeoutSec 30
+    return ($left.ExitCode -ne 0)
+}
+
 function New-GuestDirectory {
     <#
     .SYNOPSIS
@@ -855,6 +881,7 @@ Export-ModuleMember -Function @(
     'Invoke-GuestProcess',
     'Get-ClockOffsetSeconds',
     'Get-GuestClockOffset',
+    'Move-GuestLogsToArchive',
     'New-GuestDirectory',
     'Remove-GuestDirectory',
     'Copy-ToGuest',

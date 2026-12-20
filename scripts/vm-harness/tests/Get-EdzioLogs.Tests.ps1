@@ -54,3 +54,40 @@ Describe 'Get-EdzioLogs.ps1 when the VM log copy fails' {
         $env:VBOX_MSI_INSTALL_PATH = $savedVbox
     }
 }
+
+Describe 'Get-EdzioLogs.ps1 VM run log with -VmLogsAreFresh' {
+    $savedLocal = $env:LOCALAPPDATA
+    $savedPass = $env:VM_PASS
+    $savedVbox = $env:VBOX_MSI_INSTALL_PATH
+    try {
+        $local = Join-Path $TestDrive 'local2'
+        New-Item -ItemType Directory -Path (Join-Path $local 'Edzio\logs') -Force | Out-Null
+        $outDir = Join-Path $TestDrive 'out2'
+        $vmDir = Join-Path $outDir 'vm'
+        New-Item -ItemType Directory -Path $vmDir -Force | Out-Null
+        # The VM clock is behind the host clock: the header is older than Since.
+        Set-Content -LiteralPath (Join-Path $vmDir 'edzio-2026-12-19.log') -Value "Edzio started at 2026-12-19 09:00:00`n09:00:01.000 [INF] [ReceiveVM] Channel established: MultiWebRtcChannel"
+        $env:LOCALAPPDATA = $local
+        $env:VM_PASS = $null
+        $env:VBOX_MSI_INSTALL_PATH = Join-Path $TestDrive 'novbox'
+
+        $fresh = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -OutDir $outDir -Since '2026-12-19 10:00:00' -VmLogsAreFresh 2>&1 | ForEach-Object { [string]$_ })
+
+        It 'takes the VM run log from its first launch header, whatever the host clock says' {
+            (Get-Content -LiteralPath (Join-Path $outDir 'vm-run.log') -Raw) | Should Match 'Channel established: MultiWebRtcChannel'
+        }
+
+        Remove-Item -LiteralPath (Join-Path $outDir 'vm-run.log')
+        $stale = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -OutDir $outDir -Since '2026-12-19 10:00:00' 2>&1 | ForEach-Object { [string]$_ })
+
+        It 'without -VmLogsAreFresh a header before the cut is not used and no vm-run.log is written' {
+            Test-Path -LiteralPath (Join-Path $outDir 'vm-run.log') | Should Be $false
+            ($stale -join "`n") | Should Match 'WARNING no launch header'
+        }
+    }
+    finally {
+        $env:LOCALAPPDATA = $savedLocal
+        $env:VM_PASS = $savedPass
+        $env:VBOX_MSI_INSTALL_PATH = $savedVbox
+    }
+}

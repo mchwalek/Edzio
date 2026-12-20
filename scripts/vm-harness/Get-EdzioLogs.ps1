@@ -25,6 +25,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/Get-Edzio
 param(
     [Parameter(Mandatory = $true)][string]$OutDir,
     [datetime]$Since,
+    [switch]$VmLogsAreFresh,
     [switch]$Redact,
     [switch]$WhatIf
 )
@@ -65,10 +66,9 @@ function Get-RunSection {
 }
 
 function Write-RunLog {
-    param([string]$Folder, [string]$Name, [string]$Side, [double]$ClockOffsetSec = 0)
+    param([string]$Folder, [string]$Name, [string]$Side, [datetime]$From = $Since)
     $path = Join-Path $outFull $Name
-    # Launch headers use the clock of their own machine. Shift Since by the clock offset of that machine.
-    $from = $Since.AddSeconds($ClockOffsetSec)
+    $from = $From
     $section = Get-RunSection -Folder $Folder -From $from
     if ($null -eq $section) {
         Write-Output ('[logs] WARNING no launch header at or after {0:yyyy-MM-dd HH:mm:ss} in the {1} logs; {2} not written' -f $from, $Side, $Name)
@@ -122,16 +122,24 @@ if ($hasSince) {
     Write-Step ('write host-run.log and vm-run.log from the first launch at or after {0:yyyy-MM-dd HH:mm:ss}' -f $Since)
     if (-not $WhatIf) {
         Write-RunLog -Folder $hostOut -Name 'host-run.log' -Side 'host'
-        $vmOffset = 0
-        try {
-            Assert-VmPassword
-            $vmOffset = Get-GuestClockOffset
-            Write-Output ('[logs] guest clock minus host clock: {0} s' -f $vmOffset)
+        if ($VmLogsAreFresh) {
+            # The guest log folder held no log file at the start of the run (the caller archived them).
+            # The guest clock is not needed: take the VM run log from its first launch header.
+            Write-Output '[logs] the VM log folder was empty at the start: the VM run log starts at its first launch header'
+            Write-RunLog -Folder $vmOut -Name 'vm-run.log' -Side 'VM' -From ([datetime]::MinValue)
         }
-        catch {
-            Write-Output ('[logs] WARNING guest clock not measured: {0}' -f $_.Exception.Message)
+        else {
+            $vmOffset = 0
+            try {
+                Assert-VmPassword
+                $vmOffset = Get-GuestClockOffset
+                Write-Output ('[logs] guest clock minus host clock: {0} s' -f $vmOffset)
+            }
+            catch {
+                Write-Output ('[logs] WARNING guest clock not measured: {0}' -f $_.Exception.Message)
+            }
+            Write-RunLog -Folder $vmOut -Name 'vm-run.log' -Side 'VM' -From $Since.AddSeconds($vmOffset)
         }
-        Write-RunLog -Folder $vmOut -Name 'vm-run.log' -Side 'VM' -ClockOffsetSec $vmOffset
     }
 }
 
