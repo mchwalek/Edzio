@@ -1,21 +1,29 @@
+using System.Net;
 using Edzio.SignalingServer.Hubs;
 using FluentAssertions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Edzio.SignalingServer.Tests.Hubs;
 
 /// <summary>
-/// Runs the real hub in a test server with forwarded headers on.
+/// Runs the real hub in a test server that trusts one proxy address (<see cref="ProxyIp"/>).
+/// A test-only middleware sets the socket address of each request.
 /// xUnit makes a new instance for each test, so each test gets a new server and a new limiter.
 /// </summary>
 public sealed class SignalingHubRateLimitTests : IAsyncLifetime
 {
     private const string BlockedIp = "203.0.113.5";
     private const string OtherIp = "198.51.100.7";
+    private const string ProxyIp = "10.0.0.1";
+    private const string UntrustedSocketIp = "192.0.2.50";
+    private const string SocketIpHeader = "X-Test-Socket-Ip";
     private const int MaxWrongAttempts = 10;
 
     private readonly WebApplicationFactory<Program> _factory;
@@ -24,7 +32,12 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
     public SignalingHubRateLimitTests()
     {
         _factory = new WebApplicationFactory<Program>()
-            .WithWebHostBuilder(builder => builder.UseSetting("FORWARDEDHEADERS_ENABLED", "true"));
+            .WithWebHostBuilder(builder =>
+            {
+                builder.UseSetting($"{TrustedProxies.SectionName}:{TrustedProxies.KnownProxiesKey}", ProxyIp);
+                builder.ConfigureServices(services =>
+                    services.AddSingleton<IStartupFilter, SocketIpStartupFilter>());
+            });
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -118,6 +131,43 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
             .Which.Message.Should().Contain(SignalingHub.TooManyAttemptsMessage);
     }
 
+    [Fact]
+    public async Task JoinAsSender_ForwardedForFromTrustedProxy_IsLimitedByHeaderIp()
+    {
+        await BlockAsync(BlockedIp, realCode: null);
+
+        var other = await ConnectAsync(OtherIp);
+
+        (await other.InvokeAsync<bool>("JoinAsSender", "ZZZZZZ")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task JoinAsSender_ForwardedForFromIpv4MappedProxyAddress_IsLimitedByHeaderIp()
+    {
+        await BlockAsync(BlockedIp, realCode: null);
+
+        var other = await ConnectAsync(OtherIp, socketIp: $"::ffff:{ProxyIp}");
+
+        (await other.InvokeAsync<bool>("JoinAsSender", "ZZZZZZ")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task JoinAsSender_ForwardedForFromUntrustedSocket_IsLimitedBySocketIp()
+    {
+        var first = await ConnectAsync(BlockedIp, UntrustedSocketIp);
+        for (var i = 0; i < MaxWrongAttempts; i++)
+        {
+            (await first.InvokeAsync<bool>("JoinAsSender", "ZZZZZZ")).Should().BeFalse();
+        }
+
+        // A new header value does not give a direct caller a new limit.
+        var second = await ConnectAsync(OtherIp, UntrustedSocketIp);
+        var act = () => second.InvokeAsync<bool>("JoinAsSender", "ZZZZZZ");
+
+        (await act.Should().ThrowAsync<HubException>())
+            .Which.Message.Should().Contain(SignalingHub.TooManyAttemptsMessage);
+    }
+
     /// <summary>
     /// Sends the maximum number of wrong codes from <paramref name="ip"/> and returns that connection.
     /// </summary>
@@ -134,7 +184,11 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
         return connection;
     }
 
-    private async Task<HubConnection> ConnectAsync(string? forwardedFor)
+    /// <summary>
+    /// Connects to the hub. Each request comes from <paramref name="socketIp"/> and carries
+    /// <paramref name="forwardedFor"/> as <c>X-Forwarded-For</c> when it is not <c>null</c>.
+    /// </summary>
+    private async Task<HubConnection> ConnectAsync(string? forwardedFor, string socketIp = ProxyIp)
     {
         var server = _factory.Server;
         var connection = new HubConnectionBuilder()
@@ -142,6 +196,7 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
             {
                 options.Transports = HttpTransportType.LongPolling;
                 options.HttpMessageHandlerFactory = _ => server.CreateHandler();
+                options.Headers[SocketIpHeader] = socketIp;
                 if (forwardedFor is not null)
                 {
                     options.Headers["X-Forwarded-For"] = forwardedFor;
@@ -152,5 +207,27 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
         _connections.Add(connection);
         await connection.StartAsync();
         return connection;
+    }
+
+    /// <summary>
+    /// Sets the socket address of each request from the <see cref="SocketIpHeader"/> header.
+    /// The test server has no real socket, so this stands in for the TCP peer address.
+    /// It runs before the application pipeline, so before the forwarded headers middleware.
+    /// </summary>
+    private sealed class SocketIpStartupFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, nextMiddleware) =>
+            {
+                if (context.Request.Headers.TryGetValue(SocketIpHeader, out var value))
+                {
+                    context.Connection.RemoteIpAddress = IPAddress.Parse(value.ToString());
+                }
+
+                return nextMiddleware(context);
+            });
+            next(app);
+        };
     }
 }

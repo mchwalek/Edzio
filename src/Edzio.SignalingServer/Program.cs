@@ -19,6 +19,13 @@ builder.Services.AddSingleton<IJoinAttemptLimiter, JoinAttemptLimiter>();
 
 var app = builder.Build();
 
+// Use X-Forwarded-For only from configured proxies. With none, the client key is the TCP peer address.
+var forwardedHeadersOptions = TrustedProxies.CreateOptions(app.Configuration);
+if (forwardedHeadersOptions is not null)
+{
+    app.UseForwardedHeaders(forwardedHeadersOptions);
+}
+
 app.MapHub<SignalingHub>("/signaling");
 app.MapGet("/health", () => "ok");
 

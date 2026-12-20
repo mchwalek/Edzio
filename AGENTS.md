@@ -160,6 +160,8 @@ Every `ITransferChannel` message starts with a 1-byte type tag (`0x01`–`0x0B`)
 
 Hub methods (client → server): `RegisterReceiver()→string`, `JoinAsSender(code)→bool` (throws `HubException` when the caller's IP has too many wrong codes; limit in the `PairingRateLimit` config section), `SendOffer(sdp)`, `SendAnswer(sdp)`, `SendIceCandidate(json)`
 
+Client IP for the limit: the socket address, or the rightmost `X-Forwarded-For` entry when the peer is listed in `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownNetworks` (both empty by default).
+
 Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)`, `IceCandidateReceived(json)`, `PeerJoined()`, `PeerDisconnected()`
 
 ## Pre-Commit Checklist
@@ -167,7 +169,7 @@ Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)
 Before committing, verify:
 
 1. `dotnet build Edzio.slnx` — 0 errors
-2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 136 total, 132 passed, 4 skipped. Server 35 total, 35 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source.
+2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 136 total, 132 passed, 4 skipped. Server 47 total, 47 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source.
 
 **Do NOT commit:**
 - `progress.md`

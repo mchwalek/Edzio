@@ -31,8 +31,9 @@ code from another IP still works, and server tests cover both.
 
 - Azure Container Apps ingress appends the client address to `X-Forwarded-For`. Microsoft's ingress
   docs say only the rightmost entry is set by the platform; anything to its left came from the
-  client and can be forged. The proxy addresses are not fixed, so they cannot be listed as known
-  proxies.
+  client and can be forged. Any caller can send the header, so the server may use it only when the
+  TCP peer is the ingress proxy. The repository does not fix the proxy addresses: the ACA environment
+  in `infra/` declares no VNet, and Microsoft does not document the ingress peer range for it.
 - SignalR runs up to one hub invocation at a time per connection, but a client can open many
   connections. The check and the count must be one atomic step, or parallel connections could
   get past the limit.
@@ -53,12 +54,22 @@ code from another IP still works, and server tests cover both.
 
 ### Client IP
 
-- The Docker image sets `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`. ASP.NET Core then runs the
-  forwarded headers middleware for `X-Forwarded-For` and `X-Forwarded-Proto`, with the known-proxy
-  lists cleared and `ForwardLimit = 1`. It takes the rightmost `X-Forwarded-For` entry, which is the
-  one ACA sets.
-- A local `dotnet run` does not set the variable, so a local server uses the socket address and a
-  client cannot dodge the limit with a forged header.
+- The `ForwardedHeaders` configuration section lists the trusted proxies: `KnownProxies` (comma-separated
+  IP addresses) and `KnownNetworks` (comma-separated CIDR networks). As environment variables:
+  `ForwardedHeaders__KnownProxies` and `ForwardedHeaders__KnownNetworks`. An invalid entry stops the
+  server at startup.
+- When at least one entry is set, `Program.cs` runs the forwarded headers middleware for
+  `X-Forwarded-For` only, with `ForwardLimit = 1` and only the configured entries trusted (the default
+  loopback entries are removed). A request from a trusted peer gets the rightmost `X-Forwarded-For`
+  entry as its address. A request from any other peer keeps its socket address. The middleware matches
+  an IPv4-mapped IPv6 peer against IPv4 entries.
+- When both are empty (the default in `appsettings.json`), the middleware does not run. The server uses
+  the socket address and ignores the header, so a direct caller cannot pick its own key.
+- Behind ACA ingress with nothing configured, every client has the ingress proxy's address, so all
+  clients share one limit. The deployment must set the proxy range. One way to find it: set
+  `KnownProxies` to `127.0.0.1` and the `Microsoft.AspNetCore.HttpOverrides` log level to `Debug`.
+  The middleware then logs `Unknown proxy: <address>:<port>` for each request that has the header,
+  and that address is the ingress peer.
 - The hub reads `Context.GetHttpContext()?.Connection.RemoteIpAddress`. IPv4-mapped IPv6 addresses
   are converted to IPv4. A missing address uses the shared key `unknown`.
 
@@ -104,11 +115,15 @@ option.
 - `JoinAttemptLimiterTests` (unit, `FakeTimeProvider`): 10 attempts allowed and the 11th refused;
   keys are independent; attempts expire after the window; `RecordSuccess` frees a slot; the
   configured values are used.
-- `SignalingHubRateLimitTests` (integration, `WebApplicationFactory` with forwarded headers on,
-  clients send `X-Forwarded-For`): 10 wrong codes from one IP return false and the 11th is refused; a
-  correct code from another IP then joins; a correct code from the blocked IP is refused and the code
-  still works afterwards from another IP; a forged left-hand `X-Forwarded-For` entry does not change
-  the key.
+- `SignalingHubRateLimitTests` (integration, `WebApplicationFactory` with one trusted proxy address; a
+  test-only startup filter sets the socket address of each request; clients send `X-Forwarded-For`):
+  10 wrong codes from one IP return false and the 11th is refused; a correct code from another IP then
+  joins; a correct code from the blocked IP is refused and the code still works afterwards from another
+  IP; a forged left-hand `X-Forwarded-For` entry does not change the key; the header IP is the key when
+  the peer is the trusted proxy (also as IPv4-mapped IPv6); a peer that is not a trusted proxy is
+  limited by its socket address whatever header it sends.
+- `TrustedProxiesTests` (unit): nothing configured gives no middleware; proxies and networks are
+  parsed and replace the loopback defaults; invalid entries throw; an invalid entry stops startup.
 
 ## Left to the builder
 
