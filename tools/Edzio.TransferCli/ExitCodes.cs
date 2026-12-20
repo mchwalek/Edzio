@@ -6,7 +6,10 @@ public static class ExitCodes
     /// <summary>The command finished.</summary>
     public const int Ok = 0;
 
-    /// <summary>The arguments are not valid.</summary>
+    /// <summary>An unexpected failure (for example the temporary database), or a Ctrl+C.</summary>
+    public const int Unexpected = 1;
+
+    /// <summary>The arguments are not valid, or the <c>--out</c> folder cannot be created.</summary>
     public const int BadArguments = 2;
 
     /// <summary>The signaling server is not reachable or failed.</summary>

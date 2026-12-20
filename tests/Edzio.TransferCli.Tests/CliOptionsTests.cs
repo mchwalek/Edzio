@@ -214,3 +214,97 @@ public class CliLogTests : IDisposable
         File.ReadAllText(path).Should().MatchRegex(@"\[INF\] \[WebRtc\.WebRtcChannel\] hello world");
     }
 }
+
+public class TransferRunnerTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "edzio-cli-run-" + Guid.NewGuid().ToString("N"));
+
+    public TransferRunnerTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    private CliLog NewLog() => new(Path.Combine(_dir, "log.txt"));
+
+    private CliOptions Receive(string outDir) => CliParser.Parse(new[] { "receive", "--out", outDir, "--timeout", "30" }).Options!;
+
+    [Fact]
+    public async Task Run_OutFolderCannotBeCreated_ReturnsBadArgumentsAndWritesErrorLine()
+    {
+        var blocker = Path.Combine(_dir, "file.txt");
+        File.WriteAllText(blocker, "x");
+        var stderr = new StringWriter();
+
+        var exit = await new TransferRunner(Receive(Path.Combine(blocker, "sub")), NewLog(), new StringWriter(), stderr,
+            Path.Combine(_dir, "t.db")).RunAsync();
+
+        exit.Should().Be(ExitCodes.BadArguments);
+        stderr.ToString().Should().MatchRegex(@"(?m)^ERROR 2 cannot create --out folder .+$");
+    }
+
+    [Fact]
+    public async Task Run_DatabaseCannotBeCreated_ReturnsUnexpectedAndWritesErrorLine()
+    {
+        var blocker = Path.Combine(_dir, "file.txt");
+        File.WriteAllText(blocker, "x");
+        var stderr = new StringWriter();
+
+        var exit = await new TransferRunner(Receive(Path.Combine(_dir, "out")), NewLog(), new StringWriter(), stderr,
+            Path.Combine(blocker, "t.db")).RunAsync();
+
+        exit.Should().Be(ExitCodes.Unexpected);
+        stderr.ToString().Should().MatchRegex(@"(?m)^ERROR 1 failed while creating the temporary database: .+$");
+    }
+
+    [Fact]
+    public async Task Run_CancelledByCaller_ReturnsUnexpectedAndDeletesTheDatabase()
+    {
+        var db = Path.Combine(_dir, "t.db");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var stderr = new StringWriter();
+
+        var exit = await new TransferRunner(Receive(Path.Combine(_dir, "out")), NewLog(), new StringWriter(), stderr, db)
+            .RunAsync(cts.Token);
+
+        exit.Should().Be(ExitCodes.Unexpected);
+        stderr.ToString().Should().Contain("ERROR 1 cancelled");
+        File.Exists(db).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(ExitCodes.SignalingFailed)]
+    [InlineData(ExitCodes.ChannelFailed)]
+    [InlineData(ExitCodes.TransferFailed)]
+    [InlineData(ExitCodes.JoinFailed)]
+    public void ResolveExitCode_FailureAfterDeadline_IsTimeout(int code)
+    {
+        TransferRunner.ResolveExitCode(code, deadlineExpired: true).Should().Be(ExitCodes.Timeout);
+        TransferRunner.ResolveExitCode(code, deadlineExpired: false).Should().Be(code);
+    }
+
+    [Fact]
+    public void ResolveExitCode_BadArgumentsStayBadArgumentsAfterDeadline()
+    {
+        TransferRunner.ResolveExitCode(ExitCodes.BadArguments, deadlineExpired: true).Should().Be(ExitCodes.BadArguments);
+    }
+}
+
+public class CliHelpTests
+{
+    [Fact]
+    public void Parse_HelpAsOptionValue_IsNotHelp()
+    {
+        var result = CliParser.Parse(new[] { "receive", "--out", "--help" });
+
+        result.HelpRequested.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Usage_ListsTheUnexpectedFailureExitCode()
+    {
+        CliParser.Usage.Should().Contain("1 unexpected failure");
+    }
+}

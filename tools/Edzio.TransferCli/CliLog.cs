@@ -38,7 +38,7 @@ public sealed class CliLog
 
     /// <summary>Writes an error line.</summary>
     public void Error(string component, string message, Exception? ex = null)
-        => Write("ERR", component, ex is null ? message : $"{message} - {ex.GetType().Name}: {ex.Message}");
+        => Write("ERR", component, ex is null ? message : $"{message} — {ex.GetType().Name}: {ex.Message}");
 
     internal void Write(string level, string component, string message)
         => Append($"{DateTime.Now:HH:mm:ss.fff} [{level}] [{component}] {message}\n");

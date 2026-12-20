@@ -10,51 +10,88 @@ using SIPSorcery.Net;
 namespace Edzio.TransferCli;
 
 /// <summary>Runs one send or receive command and maps every failure to an exit code.</summary>
-internal sealed class TransferRunner
+public sealed class TransferRunner
 {
     private const string Component = "TransferCli";
     private readonly CliOptions _options;
     private readonly CliLog _log;
+    private readonly string _databasePath;
+    private readonly TextWriter _stdout;
+    private readonly TextWriter _stderr;
     private string _stage = "starting";
 
-    public TransferRunner(CliOptions options, CliLog log)
+    /// <summary>Creates a runner.</summary>
+    /// <param name="options">The parsed command line.</param>
+    /// <param name="log">The log file.</param>
+    /// <param name="stdout">Receives the CODE and DONE lines. Null means the console.</param>
+    /// <param name="stderr">Receives the ERROR line. Null means the console.</param>
+    /// <param name="databasePath">The temporary SQLite file. Null means a file in the temp folder.</param>
+    public TransferRunner(CliOptions options, CliLog log, TextWriter? stdout = null, TextWriter? stderr = null, string? databasePath = null)
     {
         _options = options;
         _log = log;
+        _stdout = stdout ?? Console.Out;
+        _stderr = stderr ?? Console.Error;
+        _databasePath = databasePath
+            ?? Path.Combine(Path.GetTempPath(), "Edzio.TransferCli", $"transfers-{Environment.ProcessId}.db");
     }
 
-    public async Task<int> RunAsync()
+    /// <summary>Returns the exit code to report. A failure after the deadline is a timeout.</summary>
+    /// <param name="exitCode">The exit code of the failed step.</param>
+    /// <param name="deadlineExpired">True when the <c>--timeout</c> deadline has passed.</param>
+    public static int ResolveExitCode(int exitCode, bool deadlineExpired)
+        => deadlineExpired && exitCode != ExitCodes.Ok && exitCode != ExitCodes.BadArguments
+            ? ExitCodes.Timeout
+            : exitCode;
+
+    /// <summary>Runs the command and returns the exit code.</summary>
+    /// <param name="cancel">Stops the command, for example on Ctrl+C.</param>
+    public async Task<int> RunAsync(CancellationToken cancel = default)
     {
-        var dbPath = Path.Combine(Path.GetTempPath(), "Edzio.TransferCli", $"transfers-{Environment.ProcessId}.db");
         try
         {
             using var deadline = new CancellationTokenSource(_options.Timeout);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancel);
             try
             {
-                return await RunCoreAsync(dbPath, deadline.Token);
+                return await RunCoreAsync(_databasePath, linked.Token);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {
                 return Fail(ExitCodes.Timeout, $"timed out after {_options.Timeout.TotalSeconds:0} s while {_stage}");
             }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                return Fail(ExitCodes.Unexpected, $"cancelled while {_stage}");
+            }
             catch (CliFailure failure)
             {
-                return Fail(failure.ExitCode, failure.Message, failure.InnerException ?? failure);
+                var code = ResolveExitCode(failure.ExitCode, deadline.IsCancellationRequested);
+                var message = code == failure.ExitCode
+                    ? failure.Message
+                    : $"timed out after {_options.Timeout.TotalSeconds:0} s while {_stage}";
+                return Fail(code, message, failure.InnerException ?? failure);
             }
         }
         finally
         {
-            DeleteDatabase(dbPath);
+            DeleteDatabase(_databasePath);
         }
     }
 
     private async Task<int> RunCoreAsync(string dbPath, CancellationToken ct)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
+        if (_options.Command == CliCommand.Receive)
+            PrepareOutDirectory();
+
         var dbOptions = new DbContextOptionsBuilder<TransferDbContext>().UseSqlite($"DataSource={dbPath}").Options;
         await using var db = new TransferDbContext(dbOptions);
-        await db.Database.EnsureCreatedAsync(ct);
-        var repo = new TransferRepository(db);
+        var repo = await Stage(ExitCodes.Unexpected, "creating the temporary database", async () =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
+            await db.Database.EnsureCreatedAsync(ct);
+            return new TransferRepository(db);
+        });
 
         var signaling = new SignalingClient(new CliLogger<SignalingClient>(_log));
         var manager = new SignalingConnectionManager(signaling);
@@ -99,7 +136,6 @@ internal sealed class TransferRunner
             var type = channel.GetType().Name;
             _log.Info(Component, $"Channel established: {type}");
 
-            Directory.CreateDirectory(_options.OutDirectory!);
             var manifest = await Stage(ExitCodes.TransferFailed, "receiving files", () =>
                 TransferSession.ReceiveAsync(_options.OutDirectory!, "Sender", channel, repo, null, ct));
             Done(type, manifest.Files.Count, manifest.TotalBytes);
@@ -151,6 +187,18 @@ internal sealed class TransferRunner
         return ExitCodes.Ok;
     }
 
+    private void PrepareOutDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(_options.OutDirectory!);
+        }
+        catch (Exception ex)
+        {
+            throw new CliFailure(ExitCodes.BadArguments, $"cannot create --out folder {_options.OutDirectory}: {ex.Message}", ex);
+        }
+    }
+
     private static RTCConfiguration RtcConfig() => new()
     {
         iceServers = new List<RTCIceServer> { new() { urls = CliDefaults.StunUrl } }
@@ -158,8 +206,8 @@ internal sealed class TransferRunner
 
     private void PublishCode(string code)
     {
-        Console.Out.WriteLine($"CODE {code}");
-        Console.Out.Flush();
+        _stdout.WriteLine($"CODE {code}");
+        _stdout.Flush();
         if (_options.CodeFile is null) return;
         try
         {
@@ -178,15 +226,15 @@ internal sealed class TransferRunner
     private void Done(string channelType, int files, long bytes)
     {
         _log.Info(Component, $"Transfer complete: {files} file(s), {bytes:N0} bytes");
-        Console.Out.WriteLine($"DONE {channelType} {files} {bytes}");
-        Console.Out.Flush();
+        _stdout.WriteLine($"DONE {channelType} {files} {bytes}");
+        _stdout.Flush();
     }
 
     private int Fail(int exitCode, string message, Exception? ex = null)
     {
         var line = $"ERROR {exitCode} {message}".ReplaceLineEndings(" ");
         _log.Error(Component, line, ex);
-        Console.Error.WriteLine(line);
+        _stderr.WriteLine(line);
         return exitCode;
     }
 
@@ -198,15 +246,7 @@ internal sealed class TransferRunner
         {
             return await step();
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (CliFailure)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException and not CliFailure)
         {
             throw new CliFailure(exitCode, $"failed while {description}: {ex.Message}", ex);
         }

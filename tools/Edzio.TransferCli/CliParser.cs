@@ -28,7 +28,7 @@ public static class CliParser
           must join within about 2.5 s of the receiver's CODE line. Otherwise the offers get lost.
 
         Output: "CODE <code>" (receive), "DONE <channel type> <files> <bytes>" (both), "ERROR <exit code> <message>" on stderr.
-        Exit codes: 0 ok, 2 bad arguments, 3 signaling failed, 4 join failed, 5 channel failed, 6 transfer failed, 7 timeout.
+        Exit codes: 0 ok, 1 unexpected failure or Ctrl+C, 2 bad arguments (also an --out folder that cannot be created), 3 signaling failed, 4 join failed, 5 channel failed, 6 transfer failed, 7 timeout.
         """;
 
     private static readonly string[] ValueOptions = { "--out", "--server", "--transport", "--code-file", "--timeout", "--code" };
@@ -40,7 +40,7 @@ public static class CliParser
     {
         if (args.Count == 0)
             return Fail("missing command (receive or send)");
-        if (args.Any(a => a is "--help" or "-h" or "/?"))
+        if (IsHelpRequested(args))
             return new CliParseResult(null, null, HelpRequested: true);
 
         CliCommand command;
@@ -114,6 +114,16 @@ public static class CliParser
         return new CliParseResult(
             new CliOptions(command, null, fullPaths, code.Trim().ToUpperInvariant(), server, transport, null, timeout),
             null);
+    }
+
+    private static bool IsHelpRequested(IReadOnlyList<string> args)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            if (args[i] is "--help" or "-h" or "/?") return true;
+            if (ValueOptions.Contains(args[i])) i++;
+        }
+        return false;
     }
 
     /// <summary>Returns the command line for the log, without the value of <c>--code</c>.</summary>
