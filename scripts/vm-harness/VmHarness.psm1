@@ -265,8 +265,10 @@ function Invoke-GuestProcess {
         [int]$TimeoutSec = 120
     )
 
+    # VBoxManage 7.2 sets argument 0 from --exe. Arguments after "--" are the real program arguments.
+    # Live evidence: with $Exe after "--", taskkill reported its own path as an invalid argument.
     $vboxArguments = @('guestcontrol', $script:VmName, 'run', '--exe', $Exe, '--wait-stdout', '--wait-stderr',
-        '--timeout', ([string]($TimeoutSec * 1000)), '--', $Exe) + @($Arguments)
+        '--timeout', ([string]($TimeoutSec * 1000)), '--') + @($Arguments)
     return (Invoke-VBoxManage -Arguments $vboxArguments -UsePassword -AllowFailure)
 }
 

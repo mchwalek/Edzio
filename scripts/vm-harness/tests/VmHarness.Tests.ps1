@@ -216,7 +216,17 @@ Describe 'Invoke-GuestProcess' {
         $result.StdOut | Should Be 'hi'
         Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
             $UsePassword -and $AllowFailure -and
-            (($Arguments -join '|') -eq 'guestcontrol|Win10|run|--exe|C:\Windows\System32\cmd.exe|--wait-stdout|--wait-stderr|--timeout|5000|--|C:\Windows\System32\cmd.exe|/c|echo hi')
+            (($Arguments -join '|') -eq 'guestcontrol|Win10|run|--exe|C:\Windows\System32\cmd.exe|--wait-stdout|--wait-stderr|--timeout|5000|--|/c|echo hi')
+        }
+    }
+
+    It 'passes only the real arguments after the double dash, not the program path again' {
+        Mock -ModuleName VmHarness Invoke-VBoxManage {
+            [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Invoke-GuestProcess -Exe 'C:\Windows\System32\taskkill.exe' -Arguments @('/IM', 'Edzio.Desktop.exe', '/F') -TimeoutSec 30 | Out-Null
+        Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
+            (($Arguments -join '|') -eq 'guestcontrol|Win10|run|--exe|C:\Windows\System32\taskkill.exe|--wait-stdout|--wait-stderr|--timeout|30000|--|/IM|Edzio.Desktop.exe|/F')
         }
     }
 }
@@ -427,7 +437,7 @@ Describe 'Start-GuestInteractive' {
         Start-GuestInteractive -CommandLine 'C:\Users\vboxuser\Desktop\Edzio.Desktop.exe' -TaskName 'EdzioTest'
         Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 1 -Exactly -ParameterFilter {
             $s = $Arguments -join '|'
-            $s.Contains('|--|C:\Windows\System32\schtasks.exe|/Create|/TN|EdzioTest|/TR|C:\Users\vboxuser\Desktop\Edzio.Desktop.exe|/SC|ONCE|/ST|00:00|/IT|/F')
+            $s.Contains('|--|/Create|/TN|EdzioTest|/TR|C:\Users\vboxuser\Desktop\Edzio.Desktop.exe|/SC|ONCE|/ST|00:00|/IT|/F')
         }
         Assert-MockCalled -Scope It -ModuleName VmHarness Invoke-VBoxManage -Times 0 -Exactly -ParameterFilter {
             ($Arguments -join '|').Contains('|/SD|')

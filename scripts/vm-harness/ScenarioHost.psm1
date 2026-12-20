@@ -96,7 +96,7 @@ function Send-GuestUiaRequest {
             $guestProcess = Invoke-GuestProcess -Exe $powershell -Arguments $scriptArguments -TimeoutSec $TimeoutSec
         }
         'Detached' {
-            $vboxArguments = @('guestcontrol', $script:VmName, 'start', '--exe', $powershell, '--', $powershell) + $scriptArguments
+            $vboxArguments = @('guestcontrol', $script:VmName, 'start', '--exe', $powershell, '--') + $scriptArguments
             Invoke-VBoxManage -Arguments $vboxArguments -UsePassword | Out-Null
         }
     }
