@@ -224,6 +224,45 @@ function Protect-LogText {
     return $result
 }
 
+function Protect-TextFileTree {
+    <#
+    .SYNOPSIS
+    Masks public IP addresses in place in every text file under a folder, recursively.
+    .DESCRIPTION
+    Text files: *.txt, *.log, *.json, *.md, *.csv, *.xml. Other files (images, binary, unknown extensions) are not touched.
+    Returns the number of files that the function changed. Throws when a file cannot be masked, after it tried all files.
+    .EXAMPLE
+    Protect-TextFileTree -Folder C:\run\out
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Folder
+    )
+
+    if (-not (Test-Path -LiteralPath $Folder)) { return 0 }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $changed = 0
+    $failures = New-Object System.Collections.Generic.List[string]
+    $files = @(Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction Stop |
+            Where-Object { @('.txt', '.log', '.json', '.md', '.csv', '.xml') -contains $_.Extension.ToLowerInvariant() })
+    foreach ($file in $files) {
+        try {
+            $text = [System.IO.File]::ReadAllText($file.FullName)
+            $masked = Protect-LogText -Text $text
+            if ($masked -ne $text) {
+                [System.IO.File]::WriteAllText($file.FullName, $masked, $utf8)
+                $changed++
+            }
+        }
+        catch {
+            $failures.Add(('{0}: {1}' -f $file.FullName, $_.Exception.Message))
+        }
+    }
+    if ($failures.Count -gt 0) { throw ('could not mask {0} file(s): {1}' -f $failures.Count, ($failures -join '; ')) }
+    return $changed
+}
+
 function New-RunId {
     <#
     .SYNOPSIS
@@ -239,4 +278,4 @@ function New-RunId {
     return '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $suffix
 }
 
-Export-ModuleMember -Function New-TestFileSet, Get-FileHashMap, Compare-FileHashMap, Get-LaunchSection, Get-ChannelType, Protect-LogText, New-RunId
+Export-ModuleMember -Function New-TestFileSet, Get-FileHashMap, Compare-FileHashMap, Get-LaunchSection, Get-ChannelType, Protect-LogText, Protect-TextFileTree, New-RunId

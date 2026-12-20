@@ -17,6 +17,8 @@ publish. The publish step runs without VM_PASS in its environment. With
 -WhatIf the script prints the steps and runs nothing.
 .PARAMETER SkipPublish
 Uses the exe from the last publish. Does not run publish-desktop.ps1.
+Without -CliDir, it copies the last CLI publish folder
+(%LOCALAPPDATA%\EdzioHarness\cli-publish) when that folder exists, and prints a line about it.
 .PARAMETER CliDir
 The publish folder of tools/Edzio.TransferCli. Without -SkipPublish, the
 script publishes the CLI itself when this parameter is not set.
@@ -62,6 +64,14 @@ if (-not $WhatIf) { Assert-VmPassword }
 
 if ($SkipPublish) {
     Write-Output '[publish] skip publish-desktop.ps1 (-SkipPublish)'
+    if (-not $PSBoundParameters.ContainsKey('CliDir')) {
+        $lastCliDir = Join-Path $HostHarnessDir 'cli-publish'
+        if (Test-Path -LiteralPath $lastCliDir -PathType Container) {
+            Write-Output ('[publish] -SkipPublish without -CliDir: use the last CLI publish folder {0}' -f $lastCliDir)
+            $CliDir = $lastCliDir
+            $PSBoundParameters['CliDir'] = $lastCliDir
+        }
+    }
 }
 else {
     Write-Step ('run {0} -SkipTests (without VM_PASS in its environment)' -f $publishScript)

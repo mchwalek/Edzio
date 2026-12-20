@@ -230,6 +230,18 @@ try {
 catch {
     Write-Step ('could not write {0}: {1}' -f $summaryPath, $_.Exception.Message)
 }
+$maskFailed = $false
+if ($Redact) {
+    # After the last write: summary.json and every scenario file are masked too.
+    try {
+        $maskedCount = Protect-TextFileTree -Folder $outFull
+        Write-Step ('-Redact: masked public IP addresses in {0} text file(s) under {1}' -f $maskedCount, $outFull)
+    }
+    catch {
+        $maskFailed = $true
+        Write-Step ('FAIL -Redact: {0}' -f $_.Exception.Message)
+    }
+}
 Write-Host (Format-RoundTripFinalLine -Scenarios $results.ToArray() -Planned $plan.Count -NicRestored $nicRestored)
-if ($summary.ok) { exit 0 }
+if ($summary.ok -and -not $maskFailed) { exit 0 }
 exit 1

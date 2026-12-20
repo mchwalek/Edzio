@@ -54,6 +54,8 @@ For LAN, then WebRTC, it sends new test files host to VM, sends the files that t
 
 Why the CLI sends: a NAT'd VM can still reach the host's LAN address, so a sender with `--transport auto` can use LAN-direct. The VM-to-host WebRTC leg therefore sends with `--transport webrtc`. The app has no setting that forces a transport. The app receives in every leg, and the smoke suite covers the Send page.
 
+With `-Redact`, `Invoke-UiSmoke.ps1`, `Invoke-RoundTrip.ps1` and `Invoke-HeadlessTransfer.ps1` mask public IP addresses in every text file (`*.txt`, `*.log`, `*.json`, `*.md`, `*.csv`, `*.xml`) under `-OutDir`, in all subfolders, after the last write. This includes `summary.json`, `result.json`, `cli-*.stdout.txt`, `cli-*.stderr.txt` and the crash-evidence text files. Images and other binary files stay as they are: screenshots can show an address, so check them by hand before you share them. Private, loopback, link-local and multicast addresses stay visible. When the masking fails, the script prints `FAIL -Redact` and exits with code 1.
+
 ## Scripts
 
 | Script | What it does |

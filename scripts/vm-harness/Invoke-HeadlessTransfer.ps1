@@ -176,6 +176,8 @@ try {
         $codeFolder = Join-Path $outFull 'guest-code'
         Copy-FromGuest -GuestPath $guestCodeFile -HostDirectory $codeFolder
         $code = ConvertFrom-CodeFileText -Text ([System.IO.File]::ReadAllText((Join-Path $codeFolder 'code.txt')))
+        # The copy was only needed to read the code. Do not keep it in OutDir.
+        Remove-Item -LiteralPath $codeFolder -Recurse -Force -ErrorAction SilentlyContinue
         if ($null -eq $code) { throw ('the guest code file has no code ({0})' -f $guestCodeFile) }
         Write-Step ('guest receiver code {0}' -f $code)
 
@@ -294,6 +296,18 @@ try {
 catch {
     Write-Step ('could not write {0}: {1}' -f $resultPath, $_.Exception.Message)
 }
+$maskFailed = $false
+if ($Redact) {
+    # After the last write: result.json and the cli-*.txt files are masked too.
+    try {
+        $maskedCount = Protect-TextFileTree -Folder $outFull
+        Write-Step ('-Redact: masked public IP addresses in {0} text file(s) under {1}' -f $maskedCount, $outFull)
+    }
+    catch {
+        $maskFailed = $true
+        Write-Step ('FAIL -Redact: {0}' -f $_.Exception.Message)
+    }
+}
 foreach ($line in @(Format-ScenarioLine -Prefix 'headless' -Name $name -Result $result -ResultPath $resultPath)) { Write-Host $line }
-if ($result.ok) { exit 0 }
+if ($result.ok -and -not $maskFailed) { exit 0 }
 exit 1

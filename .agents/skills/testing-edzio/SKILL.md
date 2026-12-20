@@ -85,6 +85,8 @@ If the app exits after the picker closes, this is bug #28 (https://github.com/mc
 | Fast loop, nested folders, Core-only change (CLI on both ends) | `Invoke-HeadlessTransfer.ps1 -Direction <d> -Transport auto\|lan\|webrtc -Source <path> -OutDir <dir>` |
 | Logs and screenshots | `Get-EdzioLogs.ps1 -OutDir <dir> -Since <time>`, `Get-Screenshots.ps1 -OutDir <dir>` |
 
+With `-Redact`, the smoke, round-trip and headless scripts mask public IP addresses in all text files under `-OutDir` (`*.txt`, `*.log`, `*.json`, `*.md`, `*.csv`, `*.xml`). They do not mask images: look at the screenshots before you share them.
+
 ### Expected result
 
 Every scenario folder has a `result.json`. A passing scenario shows four things:

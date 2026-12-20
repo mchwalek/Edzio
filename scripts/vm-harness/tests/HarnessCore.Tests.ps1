@@ -227,6 +227,43 @@ Describe 'Protect-LogText after JSON escapes and prefixes' {
     }
 }
 
+Describe 'Protect-TextFileTree' {
+    $root = Join-Path ([System.IO.Path]::GetTempPath()) ('edzio-mask-' + [guid]::NewGuid().ToString('N'))
+    $nested = Join-Path $root 'a\b'
+    New-Item -ItemType Directory -Path $nested -Force | Out-Null
+    $jsonPath = Join-Path $root 'summary.json'
+    $txtPath = Join-Path $nested 'cli-send.stdout.txt'
+    $pngPath = Join-Path $root 'host.png'
+    $unknownPath = Join-Path $root 'data.bin'
+    [System.IO.File]::WriteAllText($jsonPath, '{"ip":"178.43.239.81","lan":"192.168.1.5"}')
+    [System.IO.File]::WriteAllText($txtPath, 'peer 203.0.113.7 and 10.0.0.2 and 224.0.0.251')
+    $binary = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x00, 0xB2, 0xCB, 0x00, 0x71, 0x07, 0xFF)
+    [System.IO.File]::WriteAllBytes($pngPath, $binary)
+    [System.IO.File]::WriteAllText($unknownPath, 'text 203.0.113.7 in an unknown extension')
+    $count = Protect-TextFileTree -Folder $root
+
+    It 'masks a public IP in a json file' {
+        [System.IO.File]::ReadAllText($jsonPath) | Should BeExactly '{"ip":"x.x.x.x","lan":"192.168.1.5"}'
+    }
+    It 'masks a public IP in a nested txt file and keeps private and multicast addresses' {
+        [System.IO.File]::ReadAllText($txtPath) | Should BeExactly 'peer x.x.x.x and 10.0.0.2 and 224.0.0.251'
+    }
+    It 'does not touch a binary file' {
+        $after = [System.IO.File]::ReadAllBytes($pngPath)
+        ($after -join ',') | Should BeExactly ($binary -join ',')
+    }
+    It 'does not touch a file with an unknown extension' {
+        [System.IO.File]::ReadAllText($unknownPath) | Should BeExactly 'text 203.0.113.7 in an unknown extension'
+    }
+    It 'returns the number of changed files' {
+        $count | Should Be 2
+    }
+    It 'returns 0 for a folder that does not exist' {
+        Protect-TextFileTree -Folder (Join-Path $root 'missing') | Should Be 0
+    }
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 Describe 'New-TestFileSet with a relative folder' {
     It 'writes the files under the current location' {
         Push-Location $TestDrive
