@@ -349,3 +349,17 @@ Describe 'Guest command line helpers' {
         { Get-GuestUiaCommandLine -GuestHarnessDir 'C:\h' -RequestId 'a b' } | Should Throw
     }
 }
+
+Describe 'Resolve-GuestCliExitCode' {
+    It 'removes the 32 that VBoxManage adds when the stderr line confirms it' {
+        Resolve-GuestCliExitCode -ExitCode 39 -StdErr 'ERROR 7 timed out after 120 s while opening the transfer channel' | Should Be 7
+    }
+    It 'keeps a code that the stderr line does not confirm' {
+        Resolve-GuestCliExitCode -ExitCode 39 -StdErr 'ERROR 5 channel failed' | Should Be 39
+        Resolve-GuestCliExitCode -ExitCode 39 -StdErr '' | Should Be 39
+    }
+    It 'keeps 0 and small codes' {
+        Resolve-GuestCliExitCode -ExitCode 0 -StdErr '' | Should Be 0
+        Resolve-GuestCliExitCode -ExitCode 7 -StdErr 'ERROR 7 x' | Should Be 7
+    }
+}

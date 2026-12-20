@@ -157,6 +157,31 @@ function ConvertFrom-CliOutput {
     return [pscustomobject]$result
 }
 
+function Resolve-GuestCliExitCode {
+    <#
+    .SYNOPSIS
+    Returns the exit code of the CLI itself, from the exit code that VBoxManage guestcontrol reported.
+    .DESCRIPTION
+    VBoxManage adds 32 to a non-zero exit code of the guest process (live evidence: the CLI printed
+    "ERROR 7" and VBoxManage exited with 39). The CLI prints "ERROR <code> <message>" on stderr.
+    The function removes the 32 only when that stderr line confirms the result. Any other value is returned unchanged.
+    .EXAMPLE
+    Resolve-GuestCliExitCode -ExitCode 39 -StdErr 'ERROR 7 timed out after 120 s'
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory = $true)][int]$ExitCode,
+        [AllowEmptyString()][string]$StdErr = ''
+    )
+
+    if ($ExitCode -gt 32) {
+        $match = [regex]::Match($StdErr, '(?m)^ERROR (\d+) ')
+        if ($match.Success -and ([int]$match.Groups[1].Value + 32) -eq $ExitCode) { return [int]$match.Groups[1].Value }
+    }
+    return $ExitCode
+}
+
 function Get-CliExitCodeName {
     <#
     .SYNOPSIS
@@ -784,6 +809,7 @@ Export-ModuleMember -Function @(
     'New-CliReceiveArgumentList',
     'ConvertFrom-CliOutput',
     'Get-CliExitCodeName',
+    'Resolve-GuestCliExitCode',
     'Get-CliProblem',
     'Test-ChannelType',
     'New-TransferResult',

@@ -314,7 +314,9 @@ function Invoke-GuestCli {
     $run = Invoke-GuestProcess -Exe $exe -Arguments $Arguments -TimeoutSec ($TimeoutSec + $script:CliGraceSec)
     $timedOut = ($run.ExitCode -ne 0 -and $watch.Elapsed.TotalSeconds -ge ($TimeoutSec + $script:CliGraceSec))
     Save-CliOutput -OutDir $OutDir -Name $Name -StdOut ([string]$run.StdOut) -StdErr ([string]$run.StdErr)
-    return [pscustomobject]@{ ExitCode = $run.ExitCode; StdOut = [string]$run.StdOut; StdErr = [string]$run.StdErr; TimedOut = $timedOut }
+    # VBoxManage adds 32 to the guest exit code. Report the exit code of the CLI itself.
+    $cliExit = Resolve-GuestCliExitCode -ExitCode ([int]$run.ExitCode) -StdErr ([string]$run.StdErr)
+    return [pscustomobject]@{ ExitCode = $cliExit; StdOut = [string]$run.StdOut; StdErr = [string]$run.StdErr; TimedOut = $timedOut }
 }
 
 function Get-CliGraceSec {
