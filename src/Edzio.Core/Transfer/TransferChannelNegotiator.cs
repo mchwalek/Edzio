@@ -21,6 +21,15 @@ namespace Edzio.Core.Transfer;
 /// sender is always subscribed before the advertisement can arrive (verified
 /// against SignalingHub.JoinAsSender; the relay round-trip through the server
 /// dwarfs the sender's in-process subscribe).
+///
+/// Transport options: the overloads with a <see cref="TransferPathOptions"/> parameter
+/// can disable one leg. The app uses the overloads without it, which allow both legs.
+/// With LAN-direct disabled, the sender does not connect to the advertised endpoint.
+/// It still waits up to <see cref="AdvertisementWait"/> for the advertisement, because
+/// the receiver sends it only after it subscribes to WebRTC offers. Signaling drops an
+/// offer that nobody is subscribed to. If no advertisement arrives (for example, from
+/// a WebRTC-only receiver), the sender offers when the wait ends.
+/// With WebRTC disabled, a failed LAN-direct attempt throws <see cref="TransferException"/>.
 /// </remarks>
 public static class TransferChannelNegotiator
 {
@@ -73,7 +82,7 @@ public static class TransferChannelNegotiator
 
         if (paths.AllowLanDirect)
         {
-            var lanChannel = await TryLanDirectAsSenderAsync(signaling, logger, ct);
+            var lanChannel = await TryLanDirectAsSenderAsync(signaling, logger, paths.AllowWebRtc, ct);
             if (lanChannel is not null)
                 return lanChannel;
         }
@@ -139,10 +148,12 @@ public static class TransferChannelNegotiator
     /// <summary>
     /// Waits for the receiver's LAN endpoint advertisement and tries a LAN-direct connection.
     /// Returns null when no advertisement arrives or the connection fails.
+    /// <paramref name="webRtcAllowed"/> selects the log text for a failure. It does not change what the method does.
     /// </summary>
     private static async Task<ITransferChannel?> TryLanDirectAsSenderAsync(
         ISignalingClient signaling,
         ILogger<WebRtcChannel>? logger,
+        bool webRtcAllowed,
         CancellationToken ct)
     {
         var advertisementTcs = new TaskCompletionSource<LanEndpointAdvertisement>(
@@ -164,8 +175,12 @@ public static class TransferChannelNegotiator
             }
             catch (TimeoutException)
             {
-                logger?.LogInformation("[Negotiator] No LAN endpoint advertised within {Wait}s — using WebRTC.",
-                    AdvertisementWait.TotalSeconds);
+                if (webRtcAllowed)
+                    logger?.LogInformation("[Negotiator] No LAN endpoint advertised within {Wait}s — using WebRTC.",
+                        AdvertisementWait.TotalSeconds);
+                else
+                    logger?.LogInformation("[Negotiator] No LAN endpoint advertised within {Wait}s — WebRTC is disabled by options, so the connection fails.",
+                        AdvertisementWait.TotalSeconds);
             }
 
             if (ad is not null)
@@ -181,7 +196,10 @@ public static class TransferChannelNegotiator
                     return lanChannel;
                 }
 
-                logger?.LogInformation("[Negotiator] LAN-direct connection failed — falling back to WebRTC.");
+                if (webRtcAllowed)
+                    logger?.LogInformation("[Negotiator] LAN-direct connection failed — falling back to WebRTC.");
+                else
+                    logger?.LogInformation("[Negotiator] LAN-direct connection failed — WebRTC is disabled by options, so the connection fails.");
             }
         }
         finally
@@ -219,6 +237,8 @@ public static class TransferChannelNegotiator
     /// The transport legs to use. Null means <see cref="TransferPathOptions.Default"/>.
     /// When LAN-direct is disabled, the receiver does not start a listener and does not advertise.
     /// When WebRTC is disabled, the receiver only accepts a LAN-direct connection.
+    /// It has no timeout of its own: it waits until a sender connects or <paramref name="ct"/> is cancelled.
+    /// Pass a token with a deadline.
     /// </param>
     /// <param name="ct">A token that cancels the negotiation.</param>
     /// <exception cref="ArgumentException">Both legs in <paramref name="paths"/> are disabled.</exception>
