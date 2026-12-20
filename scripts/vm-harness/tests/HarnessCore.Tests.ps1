@@ -264,6 +264,57 @@ Describe 'Protect-TextFileTree' {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+Describe 'Protect-TextFileTree encoding and speed' {
+    $root2 = Join-Path ([System.IO.Path]::GetTempPath()) ('edzio-mask2-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $root2 -Force | Out-Null
+    $line = 'peer 203.0.113.7 and 10.0.0.2'
+    $want = 'peer x.x.x.x and 10.0.0.2'
+    $bomPath = Join-Path $root2 'bom.txt'
+    $lePath = Join-Path $root2 'le.log'
+    $bePath = Join-Path $root2 'be.log'
+    $plainPath = Join-Path $root2 'plain.txt'
+    [System.IO.File]::WriteAllText($bomPath, $line, (New-Object System.Text.UTF8Encoding($true)))
+    [System.IO.File]::WriteAllText($lePath, $line, (New-Object System.Text.UnicodeEncoding($false, $true)))
+    [System.IO.File]::WriteAllText($bePath, $line, (New-Object System.Text.UnicodeEncoding($true, $true)))
+    [System.IO.File]::WriteAllText($plainPath, $line, (New-Object System.Text.UTF8Encoding($false)))
+    Protect-TextFileTree -Folder $root2 | Out-Null
+
+    It 'keeps the UTF-8 BOM' {
+        $b = [System.IO.File]::ReadAllBytes($bomPath)
+        ($b[0..2] -join ',') | Should Be '239,187,191'
+        [System.IO.File]::ReadAllText($bomPath) | Should BeExactly $want
+    }
+    It 'keeps UTF-16 LE' {
+        $b = [System.IO.File]::ReadAllBytes($lePath)
+        ($b[0..1] -join ',') | Should Be '255,254'
+        [System.IO.File]::ReadAllText($lePath) | Should BeExactly $want
+    }
+    It 'keeps UTF-16 BE' {
+        $b = [System.IO.File]::ReadAllBytes($bePath)
+        ($b[0..1] -join ',') | Should Be '254,255'
+        [System.IO.File]::ReadAllText($bePath) | Should BeExactly $want
+    }
+    It 'writes no BOM for a file without one' {
+        $b = [System.IO.File]::ReadAllBytes($plainPath)
+        $b[0] | Should Be ([byte][char]'p')
+        [System.IO.File]::ReadAllText($plainPath) | Should BeExactly $want
+    }
+    It 'masks a 20000-line log in under 10 seconds' {
+        $big = Join-Path $root2 'big.log'
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($i in 1..20000) {
+            [void]$sb.AppendLine("12:00:00.123 [INF] [Ch] candidate:1 udp 2130706431 192.168.1.5 5000 typ host 8.8.8.$($i % 200) added 1.2.3.4")
+        }
+        [System.IO.File]::WriteAllText($big, $sb.ToString())
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Protect-TextFileTree -Folder $root2 | Should Be 1
+        $sw.Elapsed.TotalSeconds | Should BeLessThan 10
+        $first = (Get-Content -LiteralPath $big -TotalCount 1)
+        $first | Should BeExactly '12:00:00.123 [INF] [Ch] candidate:1 udp 2130706431 192.168.1.5 5000 typ host x.x.x.x added x.x.x.x'
+    }
+    Remove-Item -LiteralPath $root2 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 Describe 'New-TestFileSet with a relative folder' {
     It 'writes the files under the current location' {
         Push-Location $TestDrive

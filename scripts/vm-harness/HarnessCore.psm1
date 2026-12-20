@@ -150,24 +150,6 @@ function Get-ChannelType {
     return $types.ToArray()
 }
 
-# Returns $true when the IPv4 address is in a range that the log can show.
-function Test-KeepIPv4 {
-    param([int[]]$Octets)
-
-    $a = $Octets[0]
-    $b = $Octets[1]
-    if ($a -eq 10) { return $true }
-    if ($a -eq 127) { return $true }
-    if ($a -eq 172 -and $b -ge 16 -and $b -le 31) { return $true }
-    if ($a -eq 192 -and $b -eq 168) { return $true }
-    if ($a -eq 169 -and $b -eq 254) { return $true }
-    # Multicast 224.0.0.0/4, such as mDNS 224.0.0.251.
-    if ($a -ge 224 -and $a -le 239) { return $true }
-    if (@($Octets | Where-Object { $_ -ne 0 }).Count -eq 0) { return $true }
-    if (@($Octets | Where-Object { $_ -ne 255 }).Count -eq 0) { return $true }
-    return $false
-}
-
 function Protect-LogText {
     <#
     .SYNOPSIS
@@ -181,47 +163,82 @@ function Protect-LogText {
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text
     )
 
-    # An address can start directly after a JSON escape: \n, \r, \t or \uXXXX.
-    # \x5C is the backslash character.
-    $afterEscape = '(?<=\x5C[nrt])|(?<=\x5Cu[0-9A-Fa-f]{4})'
+    Initialize-LogMasker
+    return [Edzio.Harness.LogMasker]::Mask($Text)
+}
 
-    # IPv6 first. A candidate has hex groups and at least two colons.
-    # The candidate must not start inside a word. It can start after a "word:" prefix,
-    # such as "addr:2a01::1". TryParse rejects other text, such as "candidate:123".
-    $ipv6Start = '(?:' + $afterEscape + '|(?<=[A-Za-z]:)|(?<![0-9A-Za-z:.]))'
-    $ipv6Pattern = $ipv6Start + '(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])'
-    $result = [regex]::Replace($Text, $ipv6Pattern, {
-            param($match)
-            $address = $null
-            $ok = [System.Net.IPAddress]::TryParse($match.Value, [ref]$address)
-            if (-not $ok -or $address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
-                return $match.Value
-            }
-            $bytes = $address.GetAddressBytes()
-            $firstHextet = ([int]$bytes[0] -shl 8) -bor [int]$bytes[1]
-            # Global unicast is 2000::/3, so the first hextet is 2000 to 3fff.
-            if ($firstHextet -ge 0x2000 -and $firstHextet -le 0x3fff) {
-                return 'x:x:x:x:x:x:x:x'
-            }
-            return $match.Value
-        })
+# Compiles the masking helper once per session. A script block per match was too slow for MB-size logs.
+function Initialize-LogMasker {
+    if ('Edzio.Harness.LogMasker' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.RegularExpressions;
 
-    # IPv4: four dotted numbers, not part of a longer dotted number or word.
-    $ipv4Start = '(?:' + $afterEscape + '|(?<![\w.]))'
-    $ipv4Pattern = $ipv4Start + '(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)'
-    $result = [regex]::Replace($result, $ipv4Pattern, {
-            param($match)
-            $octets = @(1..4 | ForEach-Object { [int]$match.Groups[$_].Value })
-            if (@($octets | Where-Object { $_ -gt 255 }).Count -gt 0) {
-                return $match.Value
-            }
-            if (Test-KeepIPv4 -Octets $octets) {
-                return $match.Value
-            }
-            return 'x.x.x.x'
-        })
+namespace Edzio.Harness
+{
+    public static class LogMasker
+    {
+        // An address can start directly after a JSON escape: \n, \r, \t or \uXXXX.
+        private const string AfterEscape = @"(?<=\x5C[nrt])|(?<=\x5Cu[0-9A-Fa-f]{4})";
 
-    return $result
+        // IPv6 candidate: hex groups and at least two colons, not inside a word.
+        // It can start after a "word:" prefix. TryParse rejects text such as "candidate:123".
+        private static readonly Regex V6 = new Regex(
+            "(?:" + AfterEscape + @"|(?<=[A-Za-z]:)|(?<![0-9A-Za-z:.]))(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        // IPv4: four dotted numbers, not part of a longer dotted number or word.
+        private static readonly Regex V4 = new Regex(
+            "(?:" + AfterEscape + @"|(?<![\w.]))(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private static readonly MatchEvaluator V6Eval = MaskV6;
+        private static readonly MatchEvaluator V4Eval = MaskV4;
+
+        public static string Mask(string text)
+        {
+            if (string.IsNullOrEmpty(text)) { return text; }
+            return V4.Replace(V6.Replace(text, V6Eval), V4Eval);
+        }
+
+        private static string MaskV6(Match m)
+        {
+            IPAddress address;
+            if (!IPAddress.TryParse(m.Value, out address) || address.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                return m.Value;
+            }
+            byte[] bytes = address.GetAddressBytes();
+            int first = (bytes[0] << 8) | bytes[1];
+            // Global unicast is 2000::/3, so the first hextet is 2000 to 3fff.
+            return (first >= 0x2000 && first <= 0x3fff) ? "x:x:x:x:x:x:x:x" : m.Value;
+        }
+
+        private static string MaskV4(Match m)
+        {
+            int[] o = new int[4];
+            bool allZero = true, allFull = true;
+            for (int i = 0; i < 4; i++)
+            {
+                o[i] = int.Parse(m.Groups[i + 1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                if (o[i] > 255) { return m.Value; }
+                if (o[i] != 0) { allZero = false; }
+                if (o[i] != 255) { allFull = false; }
+            }
+            int a = o[0], b = o[1];
+            bool keep = a == 10 || a == 127
+                || (a == 172 && b >= 16 && b <= 31)
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254)
+                || (a >= 224 && a <= 239)
+                || allZero || allFull;
+            return keep ? m.Value : "x.x.x.x";
+        }
+    }
+}
+'@
 }
 
 function Protect-TextFileTree {
@@ -248,10 +265,32 @@ function Protect-TextFileTree {
             Where-Object { @('.txt', '.log', '.json', '.md', '.csv', '.xml') -contains $_.Extension.ToLowerInvariant() })
     foreach ($file in $files) {
         try {
-            $text = [System.IO.File]::ReadAllText($file.FullName)
+            $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+            # Keep the encoding of the file: a BOM selects UTF-8 with BOM, UTF-16 LE or UTF-16 BE.
+            $encoding = $utf8
+            $skip = 0
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+                $encoding = New-Object System.Text.UTF8Encoding($true); $skip = 3
+            }
+            elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+                $encoding = New-Object System.Text.UnicodeEncoding($false, $true); $skip = 2
+            }
+            elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+                $encoding = New-Object System.Text.UnicodeEncoding($true, $true); $skip = 2
+            }
+            $text = $encoding.GetString($bytes, $skip, $bytes.Length - $skip)
+            $bytes = $null
             $masked = Protect-LogText -Text $text
-            if ($masked -ne $text) {
-                [System.IO.File]::WriteAllText($file.FullName, $masked, $utf8)
+            if (-not [string]::Equals($masked, $text, [System.StringComparison]::Ordinal)) {
+                $text = $null
+                $out = $masked
+                $body = $encoding.GetBytes($out)
+                $out = $null; $masked = $null
+                $preamble = $encoding.GetPreamble()
+                $all = New-Object byte[] ($preamble.Length + $body.Length)
+                [System.Buffer]::BlockCopy($preamble, 0, $all, 0, $preamble.Length)
+                [System.Buffer]::BlockCopy($body, 0, $all, $preamble.Length, $body.Length)
+                [System.IO.File]::WriteAllBytes($file.FullName, $all)
                 $changed++
             }
         }
