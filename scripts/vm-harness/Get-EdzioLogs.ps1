@@ -65,11 +65,13 @@ function Get-RunSection {
 }
 
 function Write-RunLog {
-    param([string]$Folder, [string]$Name, [string]$Side)
+    param([string]$Folder, [string]$Name, [string]$Side, [double]$ClockOffsetSec = 0)
     $path = Join-Path $outFull $Name
-    $section = Get-RunSection -Folder $Folder -From $Since
+    # Launch headers use the clock of their own machine. Shift Since by the clock offset of that machine.
+    $from = $Since.AddSeconds($ClockOffsetSec)
+    $section = Get-RunSection -Folder $Folder -From $from
     if ($null -eq $section) {
-        Write-Output ('[logs] WARNING no launch header at or after {0:yyyy-MM-dd HH:mm:ss} in the {1} logs; {2} not written' -f $Since, $Side, $Name)
+        Write-Output ('[logs] WARNING no launch header at or after {0:yyyy-MM-dd HH:mm:ss} in the {1} logs; {2} not written' -f $from, $Side, $Name)
         return
     }
     [System.IO.File]::WriteAllText($path, $section, $utf8)
@@ -120,7 +122,16 @@ if ($hasSince) {
     Write-Step ('write host-run.log and vm-run.log from the first launch at or after {0:yyyy-MM-dd HH:mm:ss}' -f $Since)
     if (-not $WhatIf) {
         Write-RunLog -Folder $hostOut -Name 'host-run.log' -Side 'host'
-        Write-RunLog -Folder $vmOut -Name 'vm-run.log' -Side 'VM'
+        $vmOffset = 0
+        try {
+            Assert-VmPassword
+            $vmOffset = Get-GuestClockOffset
+            Write-Output ('[logs] guest clock minus host clock: {0} s' -f $vmOffset)
+        }
+        catch {
+            Write-Output ('[logs] WARNING guest clock not measured: {0}' -f $_.Exception.Message)
+        }
+        Write-RunLog -Folder $vmOut -Name 'vm-run.log' -Side 'VM' -ClockOffsetSec $vmOffset
     }
 }
 

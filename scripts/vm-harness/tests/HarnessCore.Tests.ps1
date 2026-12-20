@@ -336,3 +336,16 @@ Describe 'New-RunId' {
         New-RunId | Should MatchExactly '^\d{8}-\d{6}-[0-9a-f]{4}$'
     }
 }
+
+Describe 'Get-LaunchSection with a guest clock that is behind the host' {
+    It 'finds the guest launch header only when Since is shifted by the clock offset' {
+        $text = "Edzio started at 2026-12-20 15:10:03
+old
+Edzio started at 2026-12-20 15:10:18
+new"
+        $hostSince = [datetime]'2026-12-20 15:10:33'
+        (Get-LaunchSection -Text $text -Since $hostSince) | Should BeNullOrEmpty
+        (Get-LaunchSection -Text $text -Since $hostSince.AddSeconds(-21)) | Should Be "Edzio started at 2026-12-20 15:10:18
+new"
+    }
+}

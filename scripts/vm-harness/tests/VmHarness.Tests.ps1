@@ -571,3 +571,16 @@ Describe 'Module constants' {
         $HostCliDir | Should Be (Join-Path $env:LOCALAPPDATA 'EdzioHarness\cli')
     }
 }
+
+Describe 'Get-ClockOffsetSeconds' {
+    It 'is negative when the guest clock is behind and uses the midpoint of the host readings' {
+        $before = [datetime]'2026-12-20 15:10:38.000'
+        $after = [datetime]'2026-12-20 15:10:40.000'
+        Get-ClockOffsetSeconds -HostBefore $before -HostAfter $after -Guest ([datetime]'2026-12-20 15:10:18.000') | Should Be -21
+    }
+
+    It 'is positive when the guest clock is ahead' {
+        $t = [datetime]'2026-12-20 10:00:00'
+        Get-ClockOffsetSeconds -HostBefore $t -HostAfter $t -Guest $t.AddSeconds(7.5) | Should Be 7.5
+    }
+}

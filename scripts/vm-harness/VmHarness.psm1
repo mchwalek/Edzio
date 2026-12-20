@@ -272,6 +272,52 @@ function Invoke-GuestProcess {
     return (Invoke-VBoxManage -Arguments $vboxArguments -UsePassword -AllowFailure)
 }
 
+function Get-ClockOffsetSeconds {
+    <#
+    .SYNOPSIS
+    Returns guest clock minus host clock in seconds. The host time is the midpoint of the two host readings that surround the guest reading.
+    .EXAMPLE
+    Get-ClockOffsetSeconds -HostBefore $a -HostAfter $b -Guest $g
+    #>
+    [CmdletBinding()]
+    [OutputType([double])]
+    param(
+        [Parameter(Mandatory = $true)][datetime]$HostBefore,
+        [Parameter(Mandatory = $true)][datetime]$HostAfter,
+        [Parameter(Mandatory = $true)][datetime]$Guest
+    )
+
+    $middle = $HostBefore.AddTicks([long](($HostAfter - $HostBefore).Ticks / 2))
+    return [math]::Round(($Guest - $middle).TotalSeconds, 1)
+}
+
+function Get-GuestClockOffset {
+    <#
+    .SYNOPSIS
+    Measures guest clock minus host clock in seconds (negative: the guest is behind). Returns 0 and warns when the guest does not answer.
+    .DESCRIPTION
+    The guest clock is not synced with the host clock. Launch headers in the guest logs use the guest clock.
+    .EXAMPLE
+    $offset = Get-GuestClockOffset
+    #>
+    [CmdletBinding()]
+    [OutputType([double])]
+    param()
+
+    $before = Get-Date
+    $result = Invoke-GuestProcess -Exe 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Arguments @(
+        '-NoProfile', '-Command', 'Get-Date -Format yyyy-MM-ddTHH:mm:ss.fff') -TimeoutSec 60
+    $after = Get-Date
+    $parsed = [datetime]::MinValue
+    $text = ([string]$result.StdOut).Trim()
+    $format = 'yyyy-MM-ddTHH:mm:ss.fff'
+    if ($result.ExitCode -ne 0 -or -not [datetime]::TryParseExact($text, $format, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) {
+        Write-Warning ('could not read the guest clock (exit {0}); the VM logs are cut with the host clock' -f $result.ExitCode)
+        return 0
+    }
+    return (Get-ClockOffsetSeconds -HostBefore $before -HostAfter $after -Guest $parsed)
+}
+
 function New-GuestDirectory {
     <#
     .SYNOPSIS
@@ -807,6 +853,8 @@ Export-ModuleMember -Function @(
     'ConvertTo-ProcessArgumentString',
     'Invoke-VBoxManage',
     'Invoke-GuestProcess',
+    'Get-ClockOffsetSeconds',
+    'Get-GuestClockOffset',
     'New-GuestDirectory',
     'Remove-GuestDirectory',
     'Copy-ToGuest',
