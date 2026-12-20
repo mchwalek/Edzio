@@ -181,7 +181,7 @@ Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)
 Before committing, verify:
 
 1. `dotnet build Edzio.slnx` — 0 errors
-2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 142 total, 138 passed, 4 skipped. CLI 32 total, 32 passed. Server 12 total, 12 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source. `BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake that fails about 10% of runs. Rerun it alone before you doubt your edit.
+2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 146 total, 142 passed, 4 skipped. CLI 32 total, 32 passed. Server 12 total, 12 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source. `BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake that fails about 10% of runs. Rerun it alone before you doubt your edit.
 3. If the edit touches `src/Edzio.Desktop/` or user-visible Core behavior, run `scripts/vm-harness/Invoke-UiSmoke.ps1` and put the `UI SMOKE: PASS` or `FAIL` line and the failed checks in the PR. See the **testing-edzio** skill.
 
 **Do NOT commit:**

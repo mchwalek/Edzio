@@ -1,4 +1,4 @@
-﻿using Edzio.Core.Models;
+using Edzio.Core.Models;
 using Edzio.Core.Persistence;
 using Edzio.Core.Signaling;
 using Edzio.Core.Transfer;
@@ -167,6 +167,8 @@ public sealed class TransferRunner
         });
         _log.Info(Component, "Signaling connection ready");
 
+        // The receiver sends its LAN endpoint right after the join. Subscribe first so a slow start here cannot miss it.
+        using var lanAdvertisement = new LanAdvertisementCatcher(signaling);
         var joined = await Stage(ExitCodes.SignalingFailed, "joining the receiver", () => signaling.JoinAsSenderAsync(_options.Code!, ct));
         if (!joined)
             throw new CliFailure(ExitCodes.JoinFailed, "invalid or expired code");
@@ -174,7 +176,7 @@ public sealed class TransferRunner
 
         await using var channel = await Stage(ExitCodes.ChannelFailed, "opening the transfer channel", () =>
             TransferChannelNegotiator.ConnectAsSenderAsync(
-                RtcConfig(), signaling, new CliLogger<WebRtcChannel>(_log), _options.Transport, ct));
+                RtcConfig(), signaling, new CliLogger<WebRtcChannel>(_log), _options.Transport, lanAdvertisement, ct));
         var type = channel.GetType().Name;
         _log.Info(Component, $"Channel established: {type}");
 

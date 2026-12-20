@@ -87,11 +87,12 @@ else {
         Write-Output ('[publish] skip the CLI publish (-CliDir {0})' -f $CliDir)
     }
     else {
-        Write-Step ('run dotnet publish {0} -c Release -r win-x64 --self-contained false -o {1} (without VM_PASS in its environment)' -f $cliProject, $cliPublishDir)
+        # The guest has no .NET runtime. Live evidence: a framework-dependent CLI exited 126 in the guest.
+        Write-Step ('run dotnet publish {0} -c Release -r win-x64 --self-contained true -o {1} (without VM_PASS in its environment)' -f $cliProject, $cliPublishDir)
         if (-not $WhatIf) {
             if (Test-Path -LiteralPath $cliPublishDir) { Remove-Item -LiteralPath $cliPublishDir -Recurse -Force }
             Invoke-WithoutVmPassword {
-                & dotnet publish $cliProject -c Release -r win-x64 --self-contained false -o $cliPublishDir
+                & dotnet publish $cliProject -c Release -r win-x64 --self-contained true -o $cliPublishDir
                 if ($LASTEXITCODE -ne 0) { throw ('dotnet publish of Edzio.TransferCli failed (exit {0}).' -f $LASTEXITCODE) }
             }
         }

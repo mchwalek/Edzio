@@ -53,7 +53,7 @@ public static class TransferChannelNegotiator
         ISignalingClient signaling,
         ILogger<WebRtcChannel>? logger = null,
         CancellationToken ct = default)
-        => ConnectAsSenderAsync(rtcConfig, signaling, logger, paths: null, ct);
+        => ConnectAsSenderAsync(rtcConfig, signaling, logger, paths: null, earlyAdvertisement: null, ct);
 
     /// <summary>
     /// Sender side, with a choice of transport legs. With <paramref name="paths"/> null,
@@ -71,25 +71,47 @@ public static class TransferChannelNegotiator
     /// </param>
     /// <param name="ct">A token that cancels the negotiation.</param>
     /// <exception cref="ArgumentException">Both legs in <paramref name="paths"/> are disabled.</exception>
+    public static Task<ITransferChannel> ConnectAsSenderAsync(
+        RTCConfiguration rtcConfig,
+        ISignalingClient signaling,
+        ILogger<WebRtcChannel>? logger,
+        TransferPathOptions? paths,
+        CancellationToken ct = default)
+        => ConnectAsSenderAsync(rtcConfig, signaling, logger, paths, earlyAdvertisement: null, ct);
+
+    /// <summary>
+    /// Sender side, with a choice of transport legs and a catcher that was created before
+    /// JoinAsSender. The catcher keeps an advertisement that arrives before this method
+    /// subscribes. Without it, a slow start of the sender (for example a cold JIT) can miss
+    /// the advertisement and the sender falls back to WebRTC.
+    /// </summary>
+    /// <param name="rtcConfig">The WebRTC configuration (ICE servers).</param>
+    /// <param name="signaling">The connected signaling client.</param>
+    /// <param name="logger">An optional logger. Can be null.</param>
+    /// <param name="paths">The transport legs to use. Null means <see cref="TransferPathOptions.Default"/>.</param>
+    /// <param name="earlyAdvertisement">A catcher on <paramref name="signaling"/>. Can be null.</param>
+    /// <param name="ct">A token that cancels the negotiation.</param>
+    /// <exception cref="ArgumentException">Both legs in <paramref name="paths"/> are disabled.</exception>
     public static async Task<ITransferChannel> ConnectAsSenderAsync(
         RTCConfiguration rtcConfig,
         ISignalingClient signaling,
         ILogger<WebRtcChannel>? logger,
         TransferPathOptions? paths,
+        LanAdvertisementCatcher? earlyAdvertisement,
         CancellationToken ct = default)
     {
         paths = ValidatePaths(paths);
 
         if (paths.AllowLanDirect)
         {
-            var lanChannel = await TryLanDirectAsSenderAsync(signaling, logger, paths.AllowWebRtc, ct);
+            var lanChannel = await TryLanDirectAsSenderAsync(signaling, logger, paths.AllowWebRtc, earlyAdvertisement, ct);
             if (lanChannel is not null)
                 return lanChannel;
         }
         else
         {
             logger?.LogInformation("[Negotiator] LAN-direct disabled by options — using WebRTC.");
-            await WaitForReceiverReadyAsync(signaling, logger, ct);
+            await WaitForReceiverReadyAsync(signaling, logger, earlyAdvertisement, ct);
         }
 
         if (!paths.AllowWebRtc)
@@ -119,6 +141,7 @@ public static class TransferChannelNegotiator
     private static async Task WaitForReceiverReadyAsync(
         ISignalingClient signaling,
         ILogger<WebRtcChannel>? logger,
+        LanAdvertisementCatcher? early,
         CancellationToken ct)
     {
         var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -128,6 +151,7 @@ public static class TransferChannelNegotiator
                 readyTcs.TrySetResult();
         };
         signaling.IceCandidateReceived += handler;
+        early?.Advertisement.ContinueWith(_ => readyTcs.TrySetResult(), TaskContinuationOptions.OnlyOnRanToCompletion);
 
         try
         {
@@ -154,6 +178,7 @@ public static class TransferChannelNegotiator
         ISignalingClient signaling,
         ILogger<WebRtcChannel>? logger,
         bool webRtcAllowed,
+        LanAdvertisementCatcher? early,
         CancellationToken ct)
     {
         var advertisementTcs = new TaskCompletionSource<LanEndpointAdvertisement>(
@@ -165,6 +190,8 @@ public static class TransferChannelNegotiator
                 advertisementTcs.TrySetResult(ad);
         };
         signaling.IceCandidateReceived += handler;
+        early?.Advertisement.ContinueWith(
+            task => advertisementTcs.TrySetResult(task.Result), TaskContinuationOptions.OnlyOnRanToCompletion);
 
         try
         {

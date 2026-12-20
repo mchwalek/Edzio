@@ -14,7 +14,7 @@ Each script has comment-based help (`Get-Help`). These scripts also have a `-Wha
 - The environment variable `VM_PASS` holds the guest password. Agents get it from the OpenChamber secret runner. The scripts read `$env:VM_PASS` and never print it. Child processes on the host start without it.
 - The guest runs a Polish UI. The harness finds controls by AutomationId and never matches English window titles.
 - The host and the guest both need internet access to the signaling server. For LAN runs the VM NIC must be bridged. The WebRTC run in `Invoke-RoundTrip.ps1` switches it to NAT and back.
-- Run `Publish-Harness.ps1` first, and again after every change to the app, the CLI or the scripts. It builds the app and `tools/Edzio.TransferCli`, then copies them and the guest scripts to the host (`%LOCALAPPDATA%\EdzioHarness`) and the VM.
+- Run `Publish-Harness.ps1` first, and again after every change to the app, the CLI or the scripts. It builds the app and `tools/Edzio.TransferCli`, then copies them and the guest scripts to the host (`%LOCALAPPDATA%\EdzioHarness`) and the VM. The CLI publishes self-contained, because the VM has no .NET runtime.
 
 ## Which check to run
 
