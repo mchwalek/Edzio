@@ -6,7 +6,7 @@ Scripts that run Edzio between this PC (the host) and a VirtualBox VM named `Win
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/<script>.ps1 <args>
 ```
 
-Each script has comment-based help (`Get-Help`) and a `-WhatIf` switch that prints the plan and checks the prerequisites without needing the VM password.
+Each script has comment-based help (`Get-Help`). These scripts also have a `-WhatIf` switch that prints the plan and checks the prerequisites without the VM password: `Publish-Harness`, `Start-Edzio`, `Invoke-UiSmoke`, `Invoke-RoundTrip`, `Invoke-TransferTest`, `Invoke-HeadlessTransfer`, `Get-EdzioLogs`, `Get-Screenshots` and `Set-VmNetworkMode`. `Test-HostUia.ps1` and `Invoke-GuestUia.ps1` have none.
 
 ## Prerequisites
 
@@ -61,7 +61,7 @@ Why the CLI sends: a NAT'd VM can still reach the host's LAN address, so a sende
 | `Publish-Harness.ps1` | Builds the app and the CLI and copies them, with the guest scripts, to the host and the VM. |
 | `Start-Edzio.ps1` | Starts the harness copy of the app on the host, the VM, or both. |
 | `Invoke-UiSmoke.ps1` | The required UI smoke suite on host and VM, plus one UI transfer. |
-| `Test-HostUia.ps1` | The same page checks on the host alone. Needs no VM. |
+| `Test-HostUia.ps1 -ExePath <path>` | The same page checks on the host alone. Needs no VM. `-ExePath` is mandatory: the full path of `Edzio.Desktop.exe`. The script stops the app at that path, so do not give it your own copy. The published harness copy is `%LOCALAPPDATA%\EdzioHarness\app\Edzio.Desktop.exe`. |
 | `Invoke-RoundTrip.ps1` | Done-when run: both transports, both directions, hash comparison. |
 | `Invoke-TransferTest.ps1` | One scenario: CLI sender (or `-UiSender`), UI receiver, log checks, `result.json`. |
 | `Invoke-HeadlessTransfer.ps1` | One transfer with the CLI on both ends. Accepts a file or a nested folder. |
@@ -76,11 +76,23 @@ Why the CLI sends: a NAT'd VM can still reach the host's LAN address, so a sende
 `tools/Edzio.TransferCli` is a console front end for the Core transfer code. It has no UI and is not shipped.
 
 ```powershell
-Edzio.TransferCli receive --out <dir> [--code-file <path>] [--transport auto|lan|webrtc] [--timeout <s>]
-Edzio.TransferCli send <path>... --code <CODE> [--transport auto|lan|webrtc] [--timeout <s>]
+Edzio.TransferCli receive --out <dir> [--server <url>] [--code-file <path>] [--transport auto|lan|webrtc] [--timeout <s>]
+Edzio.TransferCli send <path>... --code <CODE> [--server <url>] [--transport auto|lan|webrtc] [--timeout <s>]
 ```
 
-It prints `CODE <code>` and `DONE <channel type> <files> <bytes>`. Exit codes: 0 ok, 2 bad arguments, 3 signaling failed, 4 join failed, 5 channel failed, 6 transfer failed, 7 timeout. `--transport` maps to `TransferPathOptions` in Core, which the negotiator reads.
+`--server` sets the signaling server. The default is the app's server. The CLI prints `CODE <code>` and `DONE <channel type> <files> <bytes>`. Exit codes:
+
+| Code | Meaning |
+| ---- | ------- |
+| 0 | ok |
+| 1 | unexpected failure (for example the temporary database), or Ctrl+C |
+| 2 | bad arguments, or the `--out` folder cannot be created |
+| 3 | signaling failed |
+| 4 | join failed (invalid or expired code) |
+| 5 | channel failed |
+| 6 | transfer failed after the channel opened |
+| 7 | timeout: any failure after the `--timeout` deadline gives 7 |
+ `--transport` maps to `TransferPathOptions` in Core, which the negotiator reads.
 
 `Invoke-HeadlessTransfer.ps1` runs one CLI on each machine:
 

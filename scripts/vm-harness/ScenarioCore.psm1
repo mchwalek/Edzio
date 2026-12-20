@@ -9,6 +9,7 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 # Exit codes of Edzio.TransferCli (plan Task 6).
 $script:CliExitCodeNames = @{
     0 = 'ok'
+    1 = 'unexpected failure'
     2 = 'bad arguments'
     3 = 'signaling failed'
     4 = 'join failed (invalid or expired code)'

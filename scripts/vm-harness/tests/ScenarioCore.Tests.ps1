@@ -79,6 +79,9 @@ Describe 'Get-CliExitCodeName' {
         Get-CliExitCodeName -ExitCode 4 | Should Be 'join failed (invalid or expired code)'
         Get-CliExitCodeName -ExitCode 7 | Should Be 'timeout'
     }
+    It 'names exit code 1 as an unexpected failure' {
+        Get-CliExitCodeName -ExitCode 1 | Should Be 'unexpected failure'
+    }
     It 'names an unknown exit code' {
         Get-CliExitCodeName -ExitCode 99 | Should Be 'unknown exit code'
     }

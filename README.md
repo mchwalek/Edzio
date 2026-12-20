@@ -90,7 +90,7 @@ dotnet publish src/Edzio.Desktop/Edzio.Desktop.csproj `
 |---------|------:|-------:|-------:|--------:|
 | Edzio.Core.Tests | 142 | 138 | 0 | 4 |
 | Edzio.SignalingServer.Tests | 12 | 12 | 0 | 0 |
-| Edzio.TransferCli.Tests | 22 | 22 | 0 | 0 |
+| Edzio.TransferCli.Tests | 32 | 32 | 0 | 0 |
 
 The 4 skipped tests are marked `Skip` in the source. Two are WebRTC integration tests that need ICE negotiation over real network interfaces, and two are diagnostic timing benchmarks (`WebRtcChannelLoopbackTest` has 3 of the 4, `FullPipelineBenchmarkTests` has 1). They are meant to be run by hand. The suite uses xUnit, NSubstitute and FluentAssertions. There is no CI workflow that runs tests.
 

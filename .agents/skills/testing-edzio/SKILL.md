@@ -14,7 +14,7 @@ metadata:
 | Core unit tests | `dotnet test tests/Edzio.Core.Tests/` | `tests/Edzio.Core.Tests/**/*.cs` | Transfer engine, chunking, persistence, signaling client, discovery |
 | Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver |
 | CLI unit tests | `dotnet test tests/Edzio.TransferCli.Tests/` | `tests/Edzio.TransferCli.Tests/**/*.cs` | Command-line parsing and options of `tools/Edzio.TransferCli` |
-| Full suite | `dotnet test Edzio.slnx` | all three | 176 tests: 142 Core (4 skipped) + 22 CLI + 12 Server. Counts from the last verified run. Run the command for current numbers. |
+| Full suite | `dotnet test Edzio.slnx` | all three | 186 tests: 142 Core (4 skipped) + 32 CLI + 12 Server. Counts from the last verified run. Run the command for current numbers. |
 | VM harness scripts | `powershell.exe -NoProfile -Command "Invoke-Pester -Path scripts/vm-harness/tests"` | `scripts/vm-harness/tests/*.Tests.ps1` | Pure logic of the harness (Pester 3.4) |
 
 Expect 4 skipped tests. Each has `Skip = "..."` in the source:
@@ -60,14 +60,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/<scri
 
 ### UI smoke suite (required)
 
-`Invoke-UiSmoke.ps1` is the UI smoke suite. `Test-HostUia.ps1` runs the same page checks on the host alone. The suite:
+`Invoke-UiSmoke.ps1` is the UI smoke suite. `Test-HostUia.ps1 -ExePath <full path of Edzio.Desktop.exe>` runs the same page checks on the host alone. `-ExePath` is mandatory, and the script stops the app at that path. Use the harness copy, `%LOCALAPPDATA%\EdzioHarness\app\Edzio.Desktop.exe`. The suite:
 
 - uses the real interface on the host and in the VM,
 - checks Home, Send, Receive and Settings,
 - adds files through the real file picker on both machines,
 - runs one transfer that starts in the UI, from the host to the VM over LAN.
 
-All checks are required. No switch skips a check. The headless CLI is for fast loops and does not replace the suite.
+The suite requires every check. No switch skips a check. The headless CLI is for fast loops and does not replace the suite.
 
 Rule: after #13 merges, every PR that changes `src/Edzio.Desktop/` or user-visible Core behavior must run `Invoke-UiSmoke.ps1`. Put the `UI SMOKE: PASS` or `FAIL` line and the failed checks in the PR.
 
