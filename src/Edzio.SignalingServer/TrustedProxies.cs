@@ -40,22 +40,6 @@ public static class TrustedProxies
     public static ForwardedHeadersOptions? CreateOptions(IConfiguration configuration)
     {
         var section = configuration.GetSection(SectionName);
-        var proxies = Split(section[KnownProxiesKey])
-            .Select(entry => IPAddress.TryParse(entry, out var address)
-                ? address
-                : throw Invalid(KnownProxiesKey, entry, "an IP address"))
-            .ToList();
-        var networks = Split(section[KnownNetworksKey])
-            .Select(entry => System.Net.IPNetwork.TryParse(entry, out var network)
-                ? network
-                : throw Invalid(KnownNetworksKey, entry, "a CIDR network"))
-            .ToList();
-
-        if (proxies.Count == 0 && networks.Count == 0)
-        {
-            return null;
-        }
-
         var options = new ForwardedHeadersOptions
         {
             ForwardedHeaders = ForwardedHeaders.XForwardedFor,
@@ -63,11 +47,25 @@ public static class TrustedProxies
         };
 
         // Remove the default loopback entries. Trust only the configured proxies.
+        // Both lists are read-only IList properties, so add the entries one by one.
         options.KnownProxies.Clear();
         options.KnownIPNetworks.Clear();
-        proxies.ForEach(options.KnownProxies.Add);
-        networks.ForEach(options.KnownIPNetworks.Add);
-        return options;
+
+        foreach (var entry in Split(section[KnownProxiesKey]))
+        {
+            options.KnownProxies.Add(IPAddress.TryParse(entry, out var address)
+                ? address
+                : throw Invalid(KnownProxiesKey, entry, "an IP address"));
+        }
+
+        foreach (var entry in Split(section[KnownNetworksKey]))
+        {
+            options.KnownIPNetworks.Add(System.Net.IPNetwork.TryParse(entry, out var network)
+                ? network
+                : throw Invalid(KnownNetworksKey, entry, "a CIDR network"));
+        }
+
+        return options.KnownProxies.Count == 0 && options.KnownIPNetworks.Count == 0 ? null : options;
     }
 
     private static IEnumerable<string> Split(string? value) =>

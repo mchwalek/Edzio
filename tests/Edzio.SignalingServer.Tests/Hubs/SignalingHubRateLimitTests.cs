@@ -69,8 +69,9 @@ public sealed class SignalingHubRateLimitTests : IAsyncLifetime
 
         var act = () => sender.InvokeAsync<bool>("JoinAsSender", "ZZZZZZ");
 
+        // The text gives no hint about the window, so it stays true when the window changes.
         (await act.Should().ThrowAsync<HubException>())
-            .Which.Message.Should().Contain(SignalingHub.TooManyAttemptsMessage);
+            .Which.Message.Should().EndWith("Too many wrong codes. Try again later.");
     }
 
     [Fact]

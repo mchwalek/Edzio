@@ -3,11 +3,11 @@ using Microsoft.Extensions.Options;
 namespace Edzio.SignalingServer.Services;
 
 /// <summary>
-/// Keeps a sliding window of join attempts for each client in memory.
+/// Keeps a sliding window of wrong join attempts for each client in memory.
 /// </summary>
 /// <remarks>
-/// All members are thread-safe. Keys with no attempts in the window are removed
-/// at most once per window.
+/// All members are thread-safe. The limiter does not hold its lock while the code check runs.
+/// Keys with no attempts in the window are removed at most once per window.
 /// </remarks>
 public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
 {
@@ -16,7 +16,7 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<JoinAttemptLimiter> _logger;
     private readonly object _gate = new();
-    private readonly Dictionary<string, List<DateTimeOffset>> _attempts = new();
+    private readonly Dictionary<string, List<AttemptEntry>> _attempts = new();
     private DateTimeOffset _lastSweep;
 
     /// <summary>
@@ -24,7 +24,7 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
     /// </summary>
     /// <param name="options">The limit and the window length.</param>
     /// <param name="timeProvider">The clock.</param>
-    /// <param name="logger">The logger. The limiter logs a warning when a client reaches the limit.</param>
+    /// <param name="logger">The logger. The limiter logs a warning when wrong codes from a client reach the limit.</param>
     public JoinAttemptLimiter(
         IOptions<PairingRateLimitOptions> options,
         TimeProvider timeProvider,
@@ -52,7 +52,31 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
     }
 
     /// <inheritdoc />
-    public bool TryBeginAttempt(string clientKey)
+    public JoinAttemptOutcome Attempt(string clientKey, Func<bool> tryJoin)
+    {
+        ArgumentNullException.ThrowIfNull(tryJoin);
+
+        var entry = TryReserve(clientKey);
+        if (entry is null)
+            return JoinAttemptOutcome.Refused;
+
+        var joined = false;
+        try
+        {
+            joined = tryJoin();
+        }
+        finally
+        {
+            Complete(clientKey, entry, joined);
+        }
+
+        return joined ? JoinAttemptOutcome.Joined : JoinAttemptOutcome.Wrong;
+    }
+
+    /// <summary>
+    /// Adds a pending entry for the client, or returns <c>null</c> when the client is at the limit.
+    /// </summary>
+    private AttemptEntry? TryReserve(string clientKey)
     {
         lock (_gate)
         {
@@ -60,49 +84,52 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
             var now = _timeProvider.GetUtcNow();
             SweepIfDue(now);
 
-            if (_attempts.TryGetValue(clientKey, out var times))
+            if (_attempts.TryGetValue(clientKey, out var entries))
             {
-                Prune(times, now);
-                if (times.Count == 0)
-                    _attempts.Remove(clientKey);
+                Prune(entries, now);
             }
             else
             {
-                times = new List<DateTimeOffset>();
+                entries = new List<AttemptEntry>();
+                _attempts[clientKey] = entries;
             }
 
-            if (times.Count >= _maxWrongAttempts)
-                return false;
+            // Pending entries count too, so parallel attempts cannot get past the limit.
+            if (entries.Count >= _maxWrongAttempts)
+                return null;
 
-            if (times.Count == 0)
-                _attempts[clientKey] = times;
+            var entry = new AttemptEntry(now);
+            entries.Add(entry);
+            return entry;
+        }
+    }
 
-            times.Add(now);
-            if (times.Count == _maxWrongAttempts)
+    /// <summary>
+    /// Removes the entry of a correct code, or keeps the entry of a wrong code.
+    /// </summary>
+    private void Complete(string clientKey, AttemptEntry entry, bool joined)
+    {
+        lock (_gate)
+        {
+            if (!_attempts.TryGetValue(clientKey, out var entries))
+                return;
+
+            if (joined)
+            {
+                entries.Remove(entry);
+                if (entries.Count == 0)
+                    _attempts.Remove(clientKey);
+                return;
+            }
+
+            entry.IsPending = false;
+            if (entries.Contains(entry) && entries.Count(e => !e.IsPending) == _maxWrongAttempts)
             {
                 _logger.LogWarning(
                     "Pairing join limit reached for {ClientKey}; further attempts are refused for up to {Window}",
                     clientKey,
                     _window);
             }
-
-            return true;
-        }
-    }
-
-    /// <inheritdoc />
-    public void RecordSuccess(string clientKey)
-    {
-        lock (_gate)
-        {
-            if (!_attempts.TryGetValue(clientKey, out var times))
-                return;
-
-            if (times.Count > 0)
-                times.RemoveAt(times.Count - 1);
-
-            if (times.Count == 0)
-                _attempts.Remove(clientKey);
         }
     }
 
@@ -112,10 +139,10 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
             return;
 
         List<string>? emptyKeys = null;
-        foreach (var (key, times) in _attempts)
+        foreach (var (key, entries) in _attempts)
         {
-            Prune(times, now);
-            if (times.Count == 0)
+            Prune(entries, now);
+            if (entries.Count == 0)
                 (emptyKeys ??= new List<string>()).Add(key);
         }
 
@@ -128,14 +155,25 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
         _lastSweep = now;
     }
 
-    private void Prune(List<DateTimeOffset> times, DateTimeOffset now)
+    private void Prune(List<AttemptEntry> entries, DateTimeOffset now)
     {
         // Times are in ascending order, so the expired ones are at the start.
         var expired = 0;
-        while (expired < times.Count && now - times[expired] >= _window)
+        while (expired < entries.Count && now - entries[expired].Time >= _window)
             expired++;
 
         if (expired > 0)
-            times.RemoveRange(0, expired);
+            entries.RemoveRange(0, expired);
+    }
+
+    /// <summary>
+    /// One attempt in the window. It is pending until the code check ends, then it is a wrong code.
+    /// The entries of correct codes are removed.
+    /// </summary>
+    private sealed class AttemptEntry(DateTimeOffset time)
+    {
+        public DateTimeOffset Time { get; } = time;
+
+        public bool IsPending { get; set; } = true;
     }
 }

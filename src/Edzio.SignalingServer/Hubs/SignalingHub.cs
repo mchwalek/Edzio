@@ -12,7 +12,7 @@ public class SignalingHub : Hub
     /// <summary>
     /// The error text that a sender gets when it sends too many wrong codes.
     /// </summary>
-    public const string TooManyAttemptsMessage = "Too many wrong codes. Wait a minute and try again.";
+    public const string TooManyAttemptsMessage = "Too many wrong codes. Try again later.";
 
     // connectionId -> partnerConnectionId, stored in both directions
     private static readonly ConcurrentDictionary<string, string> _partners = new();
@@ -47,23 +47,27 @@ public class SignalingHub : Hub
     public async Task<bool> JoinAsSender(string code)
     {
         var clientKey = ClientKeyResolver.Resolve(Context.GetHttpContext()?.Connection.RemoteIpAddress);
-        if (!_joinAttemptLimiter.TryBeginAttempt(clientKey))
+        var senderConnectionId = Context.ConnectionId;
+        string? receiverConnectionId = null;
+
+        var outcome = _joinAttemptLimiter.Attempt(
+            clientKey,
+            () => _pairingCodeService.TryJoin(code, senderConnectionId, out receiverConnectionId)
+                && receiverConnectionId is not null);
+
+        if (outcome == JoinAttemptOutcome.Refused)
         {
             throw new HubException(TooManyAttemptsMessage);
         }
 
-        if (!_pairingCodeService.TryJoin(code, Context.ConnectionId, out var receiverConnectionId)
-            || receiverConnectionId is null)
+        if (outcome != JoinAttemptOutcome.Joined || receiverConnectionId is null)
         {
-            // The attempt stays counted as wrong.
             return false;
         }
 
-        _joinAttemptLimiter.RecordSuccess(clientKey);
-
         // Register partner mapping both ways
-        _partners[Context.ConnectionId] = receiverConnectionId;
-        _partners[receiverConnectionId] = Context.ConnectionId;
+        _partners[senderConnectionId] = receiverConnectionId;
+        _partners[receiverConnectionId] = senderConnectionId;
 
         await Clients.Client(receiverConnectionId).SendAsync("PeerJoined");
         return true;

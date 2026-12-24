@@ -78,29 +78,34 @@ code from another IP still works, and server tests cover both.
 - `PairingRateLimitOptions`, bound from the `PairingRateLimit` configuration section:
   `MaxWrongAttempts` (default 10) and `Window` (default `00:01:00`).
 - `JoinAttemptLimiter` (singleton, takes `TimeProvider` and the options):
-  - `TryBeginAttempt(clientKey)`: under one lock, drop attempt times older than the window. If
-    `MaxWrongAttempts` or more remain, return false. Otherwise add the current time and return true.
-    The attempt counts as wrong until the hub reports success.
-  - `RecordSuccess(clientKey)`: remove one attempt time for that key, so a correct code does not
-    count against the IP.
-  - Remove keys whose list is empty after pruning. At most once per window, also sweep all keys, so
-    IPs that never come back do not stay in memory. No background job.
-  - Log one warning when a key reaches the limit, not on every refused call.
+  - `Attempt(clientKey, tryJoin)` returns `Refused`, `Wrong` or `Joined`. The caller passes the code
+    check as a delegate, so it cannot forget to report the outcome.
+  - Under one lock: drop entries older than the window. If `MaxWrongAttempts` or more remain, return
+    `Refused` without calling `tryJoin`. Otherwise add a pending entry with the current time.
+  - Call `tryJoin` outside the lock. Then, under the lock again: on `true`, remove the entry, so a
+    correct code does not count against the IP. On `false`, the entry becomes a wrong code.
+  - A pending entry counts against the limit, so parallel connections cannot get past it.
+  - If `tryJoin` throws, the entry stays as a wrong code and the exception goes to the caller.
+  - Remove keys whose list is empty. At most once per window, also sweep all keys, so IPs that never
+    come back do not stay in memory. No background job.
+  - Log one warning when the wrong codes of a key reach the limit. The limiter logs it after the code
+    check, so an attempt that turns out correct never logs it. Refused calls do not log.
 
 ### Hub
 
 ```text
 JoinAsSender(code):
   key = client IP
-  if not limiter.TryBeginAttempt(key): refuse
-  if not TryJoin(code): return false        (attempt stays counted)
-  limiter.RecordSuccess(key)
-  existing success path
+  outcome = limiter.Attempt(key, () => TryJoin(code))
+  Refused: refuse
+  Wrong:   return false
+  Joined:  existing success path
 ```
 
 ### What the sender sees when refused
 
-Recommended: the hub throws `HubException("Too many wrong codes. Wait a minute and try again.")`.
+Recommended: the hub throws `HubException("Too many wrong codes. Try again later.")`. The text does
+not name the window, so it gives a guesser no timing hint and stays true if the window changes.
 The SignalR client passes a `HubException` message to the caller even with detailed errors off.
 `SendViewModel` already catches exceptions and shows `Error: <message>`, so the user sees why the
 send failed. The SignalR client adds its own prefix to the message (`An unexpected error occurred
@@ -113,8 +118,9 @@ option.
 ## Tests
 
 - `JoinAttemptLimiterTests` (unit, `FakeTimeProvider`): 10 attempts allowed and the 11th refused;
-  keys are independent; attempts expire after the window; `RecordSuccess` frees a slot; the
-  configured values are used.
+  keys are independent; attempts expire after the window; a correct code does not count; a running
+  attempt counts; a throwing check counts as wrong; the configured values are used; one warning per
+  limit hit, and none when the 10th attempt is correct.
 - `SignalingHubRateLimitTests` (integration, `WebApplicationFactory` with one trusted proxy address; a
   test-only startup filter sets the socket address of each request; clients send `X-Forwarded-For`):
   10 wrong codes from one IP return false and the 11th is refused; a correct code from another IP then
