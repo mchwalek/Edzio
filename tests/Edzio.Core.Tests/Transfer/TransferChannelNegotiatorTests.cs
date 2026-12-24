@@ -96,23 +96,21 @@ public class TransferChannelNegotiatorTests
         raceTask.IsCompleted.Should().BeFalse("a failed LAN leg must not end the negotiation");
 
         webRtcOpen.SetResult();
-        var (channel, lanWon) = await raceTask;
-        channel.Should().BeSameAs(webRtc);
-        lanWon.Should().BeFalse();
+        var channel = await raceTask;
+        channel.Should().BeSameAs(webRtc, "WebRTC won, so the supplied WebRTC channel is returned");
         webRtc.Disposed.Should().BeFalse();
     }
 
     [Fact(Timeout = 10000)]
-    public async Task Race_WhenLanLegAuthenticates_ReportsLanWinAndDoesNotDisposeWebRtc()
+    public async Task Race_WhenLanLegAuthenticates_ReturnsLanChannelAndDoesNotDisposeWebRtc()
     {
         var webRtc = new StubChannel();
         var lan = new StubChannel();
-        var (channel, lanWon) = await TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+        var channel = await TransferChannelNegotiator.RaceLanAndWebRtcAsync(
             _ => Task.FromResult<ITransferChannel>(lan), webRtc,
             ct => Task.Delay(Timeout.Infinite, ct), logger: null, CancellationToken.None);
 
-        channel.Should().BeSameAs(lan);
-        lanWon.Should().BeTrue();
+        channel.Should().BeSameAs(lan).And.NotBeSameAs(webRtc);
         webRtc.Disposed.Should().BeFalse("the race does not own the WebRTC channel; its creator disposes it");
     }
 
