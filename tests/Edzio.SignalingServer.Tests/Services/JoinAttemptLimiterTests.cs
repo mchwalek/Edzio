@@ -195,6 +195,49 @@ public class JoinAttemptLimiterTests
     }
 
     [Fact]
+    public void Attempt_ConcurrentWrongCodes_LogOneWarning()
+    {
+        var logger = new CapturingLogger();
+        var sut = CreateSut(logger: logger);
+
+        Parallel.For(0, 20, _ => sut.Attempt("a", () => false));
+
+        logger.Levels.Should().ContainSingle().Which.Should().Be(LogLevel.Warning);
+    }
+
+    [Fact]
+    public void Attempt_LimitHitAgainAfterWindow_LogsSecondWarning()
+    {
+        var logger = new CapturingLogger();
+        var sut = CreateSut(logger: logger);
+        SendWrongCodes(sut, "a", 10);
+
+        _time.Advance(TimeSpan.FromSeconds(60));
+        SendWrongCodes(sut, "a", 10);
+
+        logger.Levels.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void Attempt_CheckThatOutlivesWindow_DoesNotLogSecondWarning()
+    {
+        var logger = new CapturingLogger();
+        var sut = CreateSut(logger: logger);
+
+        sut.Attempt("a", () =>
+        {
+            // This check runs for a full window. Its pending entry expires, and the next
+            // attempt prunes it. Then 10 other wrong codes reach the limit and log the warning.
+            _time.Advance(TimeSpan.FromSeconds(60));
+            SendWrongCodes(sut, "a", 10);
+            return false;
+        }).Should().Be(JoinAttemptOutcome.Wrong);
+
+        // The expired attempt is not in the window, so it does not log the warning again.
+        logger.Levels.Should().ContainSingle();
+    }
+
+    [Fact]
     public void TenthAttemptThatSucceeds_LogsNoWarning()
     {
         var logger = new CapturingLogger();

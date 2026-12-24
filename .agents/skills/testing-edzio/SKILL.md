@@ -13,7 +13,7 @@ metadata:
 | ----- | ------- | ----- | ------------- |
 | Core unit tests | `dotnet test tests/Edzio.Core.Tests/` | `tests/Edzio.Core.Tests/**/*.cs` | Transfer engine, chunking, persistence, signaling client, discovery |
 | Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver, ClientKeyResolver, JoinAttemptLimiter (with `FakeTimeProvider`), startup validation of the `PairingRateLimit` options, TrustedProxies config parsing, and hub rate-limit integration tests (`WebApplicationFactory<Program>` with one trusted proxy) |
-| Full suite | `dotnet test Edzio.slnx` | both | 187 tests: 136 Core (4 skipped) + 51 Server. Counts from the last verified run. Run the command for current numbers. |
+| Full suite | `dotnet test Edzio.slnx` | both | 190 tests: 136 Core (4 skipped) + 54 Server. Counts from the last verified run. Run the command for current numbers. |
 
 Expect 4 skipped tests. Each has `Skip = "..."` in the source:
 

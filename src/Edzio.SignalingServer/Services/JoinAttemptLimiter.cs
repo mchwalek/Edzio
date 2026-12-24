@@ -122,8 +122,12 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
                 return;
             }
 
-            entry.IsPending = false;
-            if (entries.Contains(entry) && entries.Count(e => !e.IsPending) == _maxWrongAttempts)
+            entry.MarkWrong();
+
+            // The entry is not in the list when the check ran for a full window and another
+            // attempt pruned the expired entry. That attempt is not in the window, so do not log.
+            // The list never has more than the limit, so ">=" logs only when the limit is reached.
+            if (entries.Contains(entry) && entries.Count(e => !e.IsPending) >= _maxWrongAttempts)
             {
                 _logger.LogWarning(
                     "Pairing join limit reached for {ClientKey}; further attempts are refused for up to {Window}",
@@ -174,6 +178,11 @@ public sealed class JoinAttemptLimiter : IJoinAttemptLimiter
     {
         public DateTimeOffset Time { get; } = time;
 
-        public bool IsPending { get; set; } = true;
+        public bool IsPending { get; private set; } = true;
+
+        /// <summary>
+        /// Records that the code check ended and the code was wrong.
+        /// </summary>
+        public void MarkWrong() => IsPending = false;
     }
 }
