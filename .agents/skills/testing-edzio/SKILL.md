@@ -14,7 +14,7 @@ metadata:
 | Core unit tests | `dotnet test tests/Edzio.Core.Tests/` | `tests/Edzio.Core.Tests/**/*.cs` | Transfer engine, chunking, persistence, signaling client, discovery |
 | Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver, ClientKeyResolver, JoinAttemptLimiter (with `FakeTimeProvider`), startup validation of the `PairingRateLimit` options, TrustedProxies config parsing, and hub rate-limit integration tests (`WebApplicationFactory<Program>` with one trusted proxy) |
 | CLI unit tests | `dotnet test tests/Edzio.TransferCli.Tests/` | `tests/Edzio.TransferCli.Tests/**/*.cs` | Command-line parsing and options of `tools/Edzio.TransferCli` |
-| Full suite | `dotnet test Edzio.slnx` | all three | 237 tests: 151 Core (4 skipped) + 32 CLI + 54 Server. Counts from the last verified run. Run the command for current numbers. |
+| Full suite | `dotnet test Edzio.slnx` | all three | 238 tests: 152 Core (4 skipped) + 32 CLI + 54 Server. Counts from the last verified run. Run the command for current numbers. |
 | VM harness scripts | `powershell.exe -NoProfile -Command "Invoke-Pester -Path scripts/vm-harness/tests"` | `scripts/vm-harness/tests/*.Tests.ps1` | Pure logic of the harness (Pester 3.4) |
 
 Expect 4 skipped tests. Each has `Skip = "..."` in the source:
