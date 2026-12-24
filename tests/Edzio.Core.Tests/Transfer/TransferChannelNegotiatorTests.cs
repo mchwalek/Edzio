@@ -221,6 +221,88 @@ public class TransferChannelNegotiatorTests
         paired.Answerer.SentIceCandidates.Should().BeEmpty();
     }
 
+    // Regression for #32: a LAN leg that ends without an authenticated channel
+    // (here: it faults, as the receiver's accept did in the VM round trip) must
+    // not win the race. The receiver has to stay on the WebRTC leg.
+    [Theory(Timeout = 10000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Race_WhenLanLegFailsBeforeWebRtcOpens_WebRtcWins(bool lanCancelled)
+    {
+        var webRtc = new StubChannel();
+        var lanFailed = new TaskCompletionSource<ITransferChannel>();
+        var webRtcOpen = new TaskCompletionSource<ITransferChannel>();
+        var raceTask = TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            _ => lanFailed.Task, _ => webRtcOpen.Task, logger: null, CancellationToken.None);
+
+        if (lanCancelled) lanFailed.SetCanceled(); else lanFailed.SetException(new IOException("handshake failed"));
+        await Task.Delay(200); // the old code decided the race right here
+        raceTask.IsCompleted.Should().BeFalse("a failed LAN leg must not end the negotiation");
+
+        webRtcOpen.SetResult(webRtc);
+        (await raceTask).Should().BeSameAs(webRtc, "WebRTC won, so the opened WebRTC channel is returned");
+        webRtc.Disposed.Should().BeFalse();
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task Race_WhenLanLegAuthenticates_ReturnsLanChannel()
+    {
+        var lan = new StubChannel();
+        var channel = await TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            _ => Task.FromResult<ITransferChannel>(lan),
+            async ct => { await Task.Delay(Timeout.Infinite, ct); return new StubChannel(); },
+            logger: null, CancellationToken.None);
+
+        channel.Should().BeSameAs(lan);
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task Race_WhenBothLegsFail_ThrowsTheWebRtcFailure()
+    {
+        var act = () => TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            _ => Task.FromException<ITransferChannel>(new IOException("lan")),
+            _ => Task.FromException<ITransferChannel>(new InvalidOperationException("webrtc")),
+            logger: null, CancellationToken.None);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("webrtc");
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task Race_WhenCallerCancels_ThrowsWithoutLanFailureWarning()
+    {
+        var logger = new CapturingLogger();
+        using var callerCts = new CancellationTokenSource();
+        var raceTask = TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            async ct => { await Task.Delay(Timeout.Infinite, ct); return new StubChannel(); },
+            async ct => { await Task.Delay(Timeout.Infinite, ct); return new StubChannel(); },
+            logger, callerCts.Token);
+
+        callerCts.Cancel();
+
+        await ((Func<Task>)(() => raceTask)).Should().ThrowAsync<OperationCanceledException>();
+        logger.Warnings.Should().BeEmpty("a plain caller cancellation is not a LAN failure");
+    }
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Warnings { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= Microsoft.Extensions.Logging.LogLevel.Warning) Warnings.Add(formatter(state, exception));
+        }
+    }
+    private sealed class StubChannel : ITransferChannel
+    {
+        public bool Disposed { get; private set; }
+        public Task SendAsync(byte[] data, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<byte[]> ReceiveAsync(CancellationToken ct = default) => Task.FromResult(Array.Empty<byte>());
+        public Task WaitForOpenAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public Task FlushAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }
+    }
+
     [Fact(Timeout = 30000)]
     public async Task SctpBurstPeriodPatch_AppliesOnConnectedPeerConnection()
     {

@@ -39,6 +39,14 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('0.25')
             memory: '0.5Gi'
           }
+          env: [
+            {
+              // Azure Container Apps ingress proxy range, measured 2026-12-24 (peer 100.100.0.155).
+              // The pairing rate limit trusts X-Forwarded-For only from this network.
+              name: 'ForwardedHeaders__KnownNetworks'
+              value: '100.100.0.0/16'
+            }
+          ]
         }
       ]
       scale: {

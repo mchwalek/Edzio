@@ -172,7 +172,9 @@ Every `ITransferChannel` message starts with a 1-byte type tag (`0x01`–`0x0B`)
 - `GET /health` → `"ok"` (the deploy workflow checks it after each deploy. The desktop app does not poll it)
 - `WS /signaling` → SignalR hub
 
-Hub methods (client → server): `RegisterReceiver()→string`, `JoinAsSender(code)→bool`, `SendOffer(sdp)`, `SendAnswer(sdp)`, `SendIceCandidate(json)`
+Hub methods (client → server): `RegisterReceiver()→string`, `JoinAsSender(code)→bool` (throws `HubException` when the caller's IP has too many wrong codes; limit in the `PairingRateLimit` config section), `SendOffer(sdp)`, `SendAnswer(sdp)`, `SendIceCandidate(json)`
+
+Client IP for the limit: the socket address, or the rightmost `X-Forwarded-For` entry when the peer is listed in `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownNetworks` (both empty by default).
 
 Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)`, `IceCandidateReceived(json)`, `PeerJoined()`, `PeerDisconnected()`
 
@@ -181,11 +183,12 @@ Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)
 Before committing, verify:
 
 1. `dotnet build Edzio.slnx` — 0 errors
-2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 146 total, 142 passed, 4 skipped. CLI 32 total, 32 passed. Server 12 total, 12 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source. `BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake that fails about 10% of runs. Rerun it alone before you doubt your edit.
+2. `dotnet test Edzio.slnx` - all tests pass. Last verified run: Core 151 total, 147 passed, 4 skipped. CLI 32 total, 32 passed. Server 54 total, 54 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source. `BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake that fails about 10% of runs. Rerun it alone before you doubt your edit.
 3. If the edit touches `src/Edzio.Desktop/` or user-visible Core behavior, run `scripts/vm-harness/Invoke-UiSmoke.ps1` and put the `UI SMOKE: PASS` or `FAIL` line and the failed checks in the PR. See the **testing-edzio** skill.
 
 **Do NOT commit:**
-- `progress.md`
-- `docs/superpowers/`
-- `docs/debug/` (debug investigation logs — gitignored, local only)
+- `docs/superpowers/` except `docs/superpowers/specs/` (plans stay local)
+- `docs/debug/` (gitignored). This is the one place for local-only notes, such as debug investigation logs.
 - Build output (`bin/`, `obj/`)
+
+Project status and the roadmap are in GitHub issues. Architecture decisions are in `docs/architecture-decisions.md`.
