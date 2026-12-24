@@ -94,24 +94,26 @@ public class TransferChannelNegotiatorTests
         if (lanCancelled) lanFailed.SetCanceled(); else lanFailed.SetException(new IOException("handshake failed"));
         await Task.Delay(200); // the old code decided the race right here
         raceTask.IsCompleted.Should().BeFalse("a failed LAN leg must not end the negotiation");
-        webRtc.Disposed.Should().BeFalse();
 
         webRtcOpen.SetResult();
-        (await raceTask).Should().BeSameAs(webRtc);
+        var (channel, lanWon) = await raceTask;
+        channel.Should().BeSameAs(webRtc);
+        lanWon.Should().BeFalse();
         webRtc.Disposed.Should().BeFalse();
     }
 
     [Fact(Timeout = 10000)]
-    public async Task Race_WhenLanLegAuthenticates_LanWinsAndWebRtcIsDisposed()
+    public async Task Race_WhenLanLegAuthenticates_ReportsLanWinAndDoesNotDisposeWebRtc()
     {
         var webRtc = new StubChannel();
         var lan = new StubChannel();
-        var result = await TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+        var (channel, lanWon) = await TransferChannelNegotiator.RaceLanAndWebRtcAsync(
             _ => Task.FromResult<ITransferChannel>(lan), webRtc,
             ct => Task.Delay(Timeout.Infinite, ct), logger: null, CancellationToken.None);
 
-        result.Should().BeSameAs(lan);
-        webRtc.Disposed.Should().BeTrue();
+        channel.Should().BeSameAs(lan);
+        lanWon.Should().BeTrue();
+        webRtc.Disposed.Should().BeFalse("the race does not own the WebRTC channel; its creator disposes it");
     }
 
     [Fact(Timeout = 10000)]
@@ -123,8 +125,37 @@ public class TransferChannelNegotiatorTests
             _ => Task.FromException(new InvalidOperationException("webrtc")), logger: null, CancellationToken.None);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("webrtc");
+        webRtc.Disposed.Should().BeFalse();
     }
 
+    [Fact(Timeout = 10000)]
+    public async Task Race_WhenCallerCancels_ThrowsWithoutLanFailureWarning()
+    {
+        var logger = new CapturingLogger();
+        using var callerCts = new CancellationTokenSource();
+        var raceTask = TransferChannelNegotiator.RaceLanAndWebRtcAsync(
+            ct => Task.Delay(Timeout.Infinite, ct).ContinueWith<ITransferChannel>(_ => null!, TaskContinuationOptions.OnlyOnRanToCompletion),
+            new StubChannel(),
+            ct => Task.Delay(Timeout.Infinite, ct),
+            logger, callerCts.Token);
+
+        callerCts.Cancel();
+
+        await ((Func<Task>)(() => raceTask)).Should().ThrowAsync<OperationCanceledException>();
+        logger.Warnings.Should().BeEmpty("a plain caller cancellation is not a LAN failure");
+    }
+
+    private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        public List<string> Warnings { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= Microsoft.Extensions.Logging.LogLevel.Warning) Warnings.Add(formatter(state, exception));
+        }
+    }
     private sealed class StubChannel : ITransferChannel
     {
         public bool Disposed { get; private set; }
