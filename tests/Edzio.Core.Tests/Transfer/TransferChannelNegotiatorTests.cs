@@ -87,43 +87,40 @@ public class TransferChannelNegotiatorTests
     {
         var webRtc = new StubChannel();
         var lanFailed = new TaskCompletionSource<ITransferChannel>();
-        var webRtcOpen = new TaskCompletionSource();
+        var webRtcOpen = new TaskCompletionSource<ITransferChannel>();
         var raceTask = TransferChannelNegotiator.RaceLanAndWebRtcAsync(
-            _ => lanFailed.Task, webRtc, _ => webRtcOpen.Task, logger: null, CancellationToken.None);
+            _ => lanFailed.Task, _ => webRtcOpen.Task, logger: null, CancellationToken.None);
 
         if (lanCancelled) lanFailed.SetCanceled(); else lanFailed.SetException(new IOException("handshake failed"));
         await Task.Delay(200); // the old code decided the race right here
         raceTask.IsCompleted.Should().BeFalse("a failed LAN leg must not end the negotiation");
 
-        webRtcOpen.SetResult();
-        var channel = await raceTask;
-        channel.Should().BeSameAs(webRtc, "WebRTC won, so the supplied WebRTC channel is returned");
+        webRtcOpen.SetResult(webRtc);
+        (await raceTask).Should().BeSameAs(webRtc, "WebRTC won, so the opened WebRTC channel is returned");
         webRtc.Disposed.Should().BeFalse();
     }
 
     [Fact(Timeout = 10000)]
-    public async Task Race_WhenLanLegAuthenticates_ReturnsLanChannelAndDoesNotDisposeWebRtc()
+    public async Task Race_WhenLanLegAuthenticates_ReturnsLanChannel()
     {
-        var webRtc = new StubChannel();
         var lan = new StubChannel();
         var channel = await TransferChannelNegotiator.RaceLanAndWebRtcAsync(
-            _ => Task.FromResult<ITransferChannel>(lan), webRtc,
-            ct => Task.Delay(Timeout.Infinite, ct), logger: null, CancellationToken.None);
+            _ => Task.FromResult<ITransferChannel>(lan),
+            async ct => { await Task.Delay(Timeout.Infinite, ct); return new StubChannel(); },
+            logger: null, CancellationToken.None);
 
-        channel.Should().BeSameAs(lan).And.NotBeSameAs(webRtc);
-        webRtc.Disposed.Should().BeFalse("the race does not own the WebRTC channel; its creator disposes it");
+        channel.Should().BeSameAs(lan);
     }
 
     [Fact(Timeout = 10000)]
     public async Task Race_WhenBothLegsFail_ThrowsTheWebRtcFailure()
     {
-        var webRtc = new StubChannel();
         var act = () => TransferChannelNegotiator.RaceLanAndWebRtcAsync(
-            _ => Task.FromException<ITransferChannel>(new IOException("lan")), webRtc,
-            _ => Task.FromException(new InvalidOperationException("webrtc")), logger: null, CancellationToken.None);
+            _ => Task.FromException<ITransferChannel>(new IOException("lan")),
+            _ => Task.FromException<ITransferChannel>(new InvalidOperationException("webrtc")),
+            logger: null, CancellationToken.None);
 
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("webrtc");
-        webRtc.Disposed.Should().BeFalse();
     }
 
     [Fact(Timeout = 10000)]
@@ -132,9 +129,8 @@ public class TransferChannelNegotiatorTests
         var logger = new CapturingLogger();
         using var callerCts = new CancellationTokenSource();
         var raceTask = TransferChannelNegotiator.RaceLanAndWebRtcAsync(
-            ct => Task.Delay(Timeout.Infinite, ct).ContinueWith<ITransferChannel>(_ => null!, TaskContinuationOptions.OnlyOnRanToCompletion),
-            new StubChannel(),
-            ct => Task.Delay(Timeout.Infinite, ct),
+            async ct => { await Task.Delay(Timeout.Infinite, ct); return new StubChannel(); },
+            async ct => { await Task.Delay(Timeout.Infinite, ct); return new StubChannel(); },
             logger, callerCts.Token);
 
         callerCts.Cancel();
@@ -142,7 +138,6 @@ public class TransferChannelNegotiatorTests
         await ((Func<Task>)(() => raceTask)).Should().ThrowAsync<OperationCanceledException>();
         logger.Warnings.Should().BeEmpty("a plain caller cancellation is not a LAN failure");
     }
-
     private sealed class CapturingLogger : Microsoft.Extensions.Logging.ILogger
     {
         public List<string> Warnings { get; } = new();
