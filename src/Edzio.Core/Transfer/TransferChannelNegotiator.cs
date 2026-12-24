@@ -113,31 +113,22 @@ public static class TransferChannelNegotiator
     {
         Action<string> log = msg => logger?.LogInformation("{Msg}", msg);
         var listener = LanDirectListener.Start(log: log);
-        using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var webRtcChannel = new MultiWebRtcChannel(rtcConfig, signaling, WebRtcRole.Answerer, logger);
 
         try
         {
             await signaling.SendIceCandidateAsync(LanDirect.SerializeAdvertisement(listener.Advertisement), ct);
 
-            var tcpTask = listener.AcceptAsync(raceCts.Token, log);
-            var webRtcTask = ConnectAndOpenAsync(webRtcChannel, raceCts.Token);
+            var channel = await RaceLanAndWebRtcAsync(
+                async raceCt => await listener.AcceptAsync(raceCt, log),
+                raceCt => ConnectAndOpenAsync(webRtcChannel, raceCt),
+                logger,
+                ct);
 
-            var winner = await Task.WhenAny(tcpTask, webRtcTask);
-            raceCts.Cancel(); // stop the losing path
-
-            if (winner == tcpTask)
-            {
-                logger?.LogInformation("[Negotiator] Sender connected via LAN-direct TCP.");
-                await webRtcTask.ContinueWith(_ => { }, TaskScheduler.Default); // observe cancellation
+            // This method created webRtcChannel, so it disposes it when LAN won.
+            if (!ReferenceEquals(channel, webRtcChannel))
                 await webRtcChannel.DisposeAsync();
-                return await tcpTask;
-            }
-
-            logger?.LogInformation("[Negotiator] Sender chose WebRTC.");
-            await tcpTask.ContinueWith(_ => { }, TaskScheduler.Default); // observe cancellation
-            await webRtcTask; // propagate any real WebRTC failure
-            return webRtcChannel;
+            return channel;
         }
         catch
         {
@@ -150,9 +141,66 @@ public static class TransferChannelNegotiator
         }
     }
 
-    private static async Task ConnectAndOpenAsync(MultiWebRtcChannel channel, CancellationToken ct)
+    /// <summary>
+    /// Races the receiver's LAN accept against its WebRTC answer. The LAN leg only
+    /// wins by producing an authenticated channel; if it ends any other way the
+    /// WebRTC leg keeps running (the sender then falls back to WebRTC).
+    /// Returns the opened WebRTC channel (the result of <paramref name="webRtcConnect"/>)
+    /// when WebRTC won, otherwise the LAN channel. It disposes nothing: the creator of
+    /// the WebRTC channel owns it and disposes it when the LAN channel won.
+    /// </summary>
+    internal static async Task<ITransferChannel> RaceLanAndWebRtcAsync(
+        Func<CancellationToken, Task<ITransferChannel>> lanAccept,
+        Func<CancellationToken, Task<ITransferChannel>> webRtcConnect,
+        ILogger? logger,
+        CancellationToken ct)
+    {
+        using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var lanTask = lanAccept(raceCts.Token);
+        var webRtcTask = webRtcConnect(raceCts.Token);
+
+        var first = await Task.WhenAny(lanTask, webRtcTask);
+
+        if (first == lanTask)
+        {
+            if (lanTask.IsCompletedSuccessfully)
+            {
+                raceCts.Cancel(); // stop the WebRTC leg
+                logger?.LogInformation("[Negotiator] Sender connected via LAN-direct TCP.");
+                await AwaitIgnoringFailureAsync(webRtcTask);
+                return lanTask.Result;
+            }
+
+            // A plain caller cancellation also ends the LAN leg; that is not a LAN failure.
+            ct.ThrowIfCancellationRequested();
+
+            // The LAN leg ended without an authenticated channel (the sender's LAN
+            // attempt timed out or the accept failed). The sender now offers WebRTC,
+            // so stay on that leg. The failure is logged, not hidden.
+            logger?.LogWarning(lanTask.Exception?.GetBaseException(),
+                "[Negotiator] LAN-direct leg ended without a connection ({Status}) - staying on WebRTC.",
+                lanTask.Status);
+            var opened = await webRtcTask; // propagates any real WebRTC failure
+            logger?.LogInformation("[Negotiator] Sender chose WebRTC.");
+            return opened;
+        }
+
+        raceCts.Cancel(); // stop the LAN leg
+        logger?.LogInformation("[Negotiator] Sender chose WebRTC.");
+        await AwaitIgnoringFailureAsync(lanTask);
+        return await webRtcTask; // propagates any real WebRTC failure
+    }
+
+    /// <summary>
+    /// Waits for a cancelled race leg to finish without rethrowing its failure, so
+    /// disposal never races a still-running connect and no exception goes unobserved.
+    /// </summary>
+    private static Task AwaitIgnoringFailureAsync(Task task)
+        => task.ContinueWith(static _ => { }, TaskScheduler.Default);
+    private static async Task<ITransferChannel> ConnectAndOpenAsync(MultiWebRtcChannel channel, CancellationToken ct)
     {
         await channel.ConnectAsync(ct);
         await channel.WaitForOpenAsync(ct);
+        return channel;
     }
 }

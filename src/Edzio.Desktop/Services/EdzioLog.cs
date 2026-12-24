@@ -28,7 +28,7 @@ public static class EdzioLog
     public static void Info(string component, string message)  => Write("INF", component, message);
     public static void Warn(string component, string message)  => Write("WRN", component, message);
     public static void Error(string component, string message, Exception? ex = null)
-        => Write("ERR", component, ex is null ? message : $"{message} — {ex.GetType().Name}: {ex.Message}");
+        => Write("ERR", component, ex is null ? message : $"{message} — {ex}");
 
     private static void Write(string level, string component, string message)
     {
