@@ -297,7 +297,7 @@ public sealed class LanDirectListener : IDisposable
         // never delays the connection the sender kept.
         var winner = new TaskCompletionSource<TcpTransferChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var handshakes = new List<Task>();
+        var handshakes = new System.Collections.Concurrent.ConcurrentBag<Task>();
 
         async Task AcceptLoopAsync()
         {
@@ -305,8 +305,7 @@ public sealed class LanDirectListener : IDisposable
             {
                 var client = await _listener.AcceptTcpClientAsync(loopCts.Token);
                 log?.Invoke($"[LanDirect] Accepted TCP connection from {client.Client.RemoteEndPoint}.");
-                lock (handshakes)
-                    handshakes.Add(HandshakeAsync(client, winner, loopCts.Token, log));
+                handshakes.Add(HandshakeAsync(client, winner, loopCts.Token, log));
             }
         }
 
@@ -322,7 +321,9 @@ public sealed class LanDirectListener : IDisposable
                 return channel;
             }
 
-            // The accept loop only ends by cancellation or a listener fault.
+            // The loop never ends normally, so it finished first because it faulted or was cancelled.
+            // Awaiting it rethrows that exception (a listener fault, or OperationCanceledException
+            // when the caller cancelled). The throw below is only a defensive guard.
             await acceptLoop;
             throw new InvalidOperationException("The LAN accept loop ended unexpectedly.");
         }
@@ -330,9 +331,7 @@ public sealed class LanDirectListener : IDisposable
         {
             loopCts.Cancel();
             try { await acceptLoop; } catch (Exception) { /* cancelled or listener stopped */ }
-            Task[] pending;
-            lock (handshakes) pending = handshakes.ToArray();
-            await Task.WhenAll(pending); // HandshakeAsync never throws
+            await Task.WhenAll(handshakes); // HandshakeAsync never throws
 
             // A handshake can finish just as the caller cancels; nobody will use that channel.
             if (!delivered && winner.Task.IsCompletedSuccessfully)
