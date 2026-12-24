@@ -52,6 +52,29 @@ public class LanDirectTests
     }
 
     [Fact(Timeout = 20000)]
+    public async Task Accept_StalledFirstConnection_DoesNotBlockSecondConnection()
+    {
+        var logLines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var listener = LanDirectListener.Start(Loopback, log: logLines.Enqueue);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var acceptTask = listener.AcceptAsync(cts.Token, log: logLines.Enqueue);
+
+        // A racing connection the sender abandoned: TCP is up, TLS never starts.
+        using var stalled = new System.Net.Sockets.TcpClient(System.Net.Sockets.AddressFamily.InterNetwork);
+        await stalled.ConnectAsync(IPAddress.Loopback, listener.Advertisement.Port, cts.Token);
+        while (!logLines.Any(l => l.Contains("Accepted TCP connection")))
+            await Task.Delay(10, cts.Token);
+
+        // The sender's 2 s TLS budget is shorter than the receiver's 5 s handshake limit.
+        var senderChannel = await LanDirect.TryConnectAsync(
+            listener.Advertisement, TimeSpan.FromSeconds(2), log: logLines.Enqueue, ct: cts.Token);
+
+        senderChannel.Should().NotBeNull("a stalled connection must not block the one the sender kept");
+        await using var sender = senderChannel!;
+        await using var receiver = await acceptTask;
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task TryConnect_WrongCertFingerprint_ReturnsNull()
     {
         using var listener = LanDirectListener.Start(Loopback);

@@ -157,8 +157,8 @@ public static class LanDirect
         // chosen stops the remaining attempts immediately, rather than leaving
         // them to linger until the whole TryConnectAsync call (including the
         // winner's own TLS handshake) finishes. A lingering loser can otherwise
-        // occupy the receiver's serial AcceptAsync handshake slot for up to its
-        // 5s timeout, for a connection that will never present a valid token.
+        // hold a receiver-side handshake task for up to its 5s timeout, for a
+        // connection that will never present a valid token.
         var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         var attempts = new List<Task<TcpClient?>>();
@@ -292,52 +292,103 @@ public sealed class LanDirectListener : IDisposable
     /// <param name="log">Optional diagnostic sink — see <see cref="LanDirect.TryConnectAsync"/>.</param>
     public async Task<TcpTransferChannel> AcceptAsync(CancellationToken ct = default, Action<string>? log = null)
     {
-        while (true)
+        // Each accepted connection gets its own handshake task, so a stalled or
+        // abandoned connection (e.g. a losing racing connect from the sender)
+        // never delays the connection the sender kept.
+        var winner = new TaskCompletionSource<TcpTransferChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var handshakes = new List<Task>();
+
+        async Task AcceptLoopAsync()
         {
-            ct.ThrowIfCancellationRequested();
-            var client = await _listener.AcceptTcpClientAsync(ct);
-            var remoteEndpoint = client.Client.RemoteEndPoint;
-            log?.Invoke($"[LanDirect] Accepted TCP connection from {remoteEndpoint}.");
-
-            try
+            while (true)
             {
-                client.NoDelay = true;
-                var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
+                var client = await _listener.AcceptTcpClientAsync(loopCts.Token);
+                log?.Invoke($"[LanDirect] Accepted TCP connection from {client.Client.RemoteEndPoint}.");
+                lock (handshakes)
+                    handshakes.Add(HandshakeAsync(client, winner, loopCts.Token, log));
+            }
+        }
 
-                // Bound the handshake+auth so a stalled connection can't block
-                // the accept loop forever.
-                using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                handshakeCts.CancelAfter(TimeSpan.FromSeconds(5));
+        var acceptLoop = AcceptLoopAsync();
+        var delivered = false;
+        try
+        {
+            var first = await Task.WhenAny(winner.Task, acceptLoop);
+            if (first == winner.Task)
+            {
+                var channel = await winner.Task;
+                delivered = true;
+                return channel;
+            }
 
-                await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-                {
-                    ServerCertificate = _certificate
-                }, handshakeCts.Token);
+            // The accept loop only ends by cancellation or a listener fault.
+            await acceptLoop;
+            throw new InvalidOperationException("The LAN accept loop ended unexpectedly.");
+        }
+        finally
+        {
+            loopCts.Cancel();
+            try { await acceptLoop; } catch (Exception) { /* cancelled or listener stopped */ }
+            Task[] pending;
+            lock (handshakes) pending = handshakes.ToArray();
+            await Task.WhenAll(pending); // HandshakeAsync never throws
 
-                var presented = new byte[_token.Length];
-                await ssl.ReadExactlyAsync(presented, handshakeCts.Token);
+            // A handshake can finish just as the caller cancels; nobody will use that channel.
+            if (!delivered && winner.Task.IsCompletedSuccessfully)
+                await winner.Task.Result.DisposeAsync();
+        }
+    }
 
-                if (!CryptographicOperations.FixedTimeEquals(presented, _token))
-                {
-                    log?.Invoke($"[LanDirect] Connection from {remoteEndpoint} presented an invalid auth token — dropped.");
-                    client.Dispose();
-                    continue;
-                }
+    private async Task HandshakeAsync(
+        TcpClient client, TaskCompletionSource<TcpTransferChannel> winner, CancellationToken ct, Action<string>? log)
+    {
+        var remoteEndpoint = client.Client.RemoteEndPoint;
+        try
+        {
+            client.NoDelay = true;
+            var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false);
 
+            // Bound this connection's handshake+auth; other connections are unaffected.
+            using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            handshakeCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = _certificate
+            }, handshakeCts.Token);
+
+            var presented = new byte[_token.Length];
+            await ssl.ReadExactlyAsync(presented, handshakeCts.Token);
+
+            if (!CryptographicOperations.FixedTimeEquals(presented, _token))
+            {
+                log?.Invoke($"[LanDirect] Connection from {remoteEndpoint} presented an invalid auth token - dropped.");
+                client.Dispose();
+                return;
+            }
+
+            var channel = new TcpTransferChannel(client, ssl);
+            if (winner.TrySetResult(channel))
+            {
                 log?.Invoke($"[LanDirect] Connection from {remoteEndpoint} authenticated.");
-                return new TcpTransferChannel(client, ssl);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            else
             {
-                client.Dispose();
-                throw;
+                // Another connection already won, or AcceptAsync has returned.
+                log?.Invoke($"[LanDirect] Connection from {remoteEndpoint} authenticated too late - dropped.");
+                await channel.DisposeAsync();
             }
-            catch (Exception ex)
-            {
-                // TLS/auth failure from this client — drop it, keep listening.
-                log?.Invoke($"[LanDirect] Connection from {remoteEndpoint} failed handshake/auth: {ex.GetType().Name}: {ex.Message}");
-                client.Dispose();
-            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            client.Dispose();
+        }
+        catch (Exception ex)
+        {
+            // TLS/auth failure from this client - drop it, keep listening.
+            log?.Invoke($"[LanDirect] Connection from {remoteEndpoint} failed handshake/auth: {ex.GetType().Name}: {ex.Message}");
+            client.Dispose();
         }
     }
 
