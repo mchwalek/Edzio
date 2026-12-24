@@ -12,8 +12,8 @@ metadata:
 | Suite | Command | Files | What it tests |
 | ----- | ------- | ----- | ------------- |
 | Core unit tests | `dotnet test tests/Edzio.Core.Tests/` | `tests/Edzio.Core.Tests/**/*.cs` | Transfer engine, chunking, persistence, signaling client, discovery |
-| Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver |
-| Full suite | `dotnet test Edzio.slnx` | both | 148 tests: 136 Core (4 skipped) + 12 Server. Counts from the last verified run. Run the command for current numbers. |
+| Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver, ClientKeyResolver, JoinAttemptLimiter (with `FakeTimeProvider`), startup validation of the `PairingRateLimit` options, TrustedProxies config parsing, and hub rate-limit integration tests (`WebApplicationFactory<Program>` with one trusted proxy) |
+| Full suite | `dotnet test Edzio.slnx` | both | 190 tests: 136 Core (4 skipped) + 54 Server. Counts from the last verified run. Run the command for current numbers. |
 
 Expect 4 skipped tests. Each has `Skip = "..."` in the source:
 
@@ -166,7 +166,8 @@ stub.EnqueueInbound(new byte[] { 0x04 });
 
 1. Create file under `tests/Edzio.SignalingServer.Tests/`
 2. `PairingCodeService` is a pure class — test it directly with `new PairingCodeService()`
-3. Run: `dotnet test tests/Edzio.SignalingServer.Tests/`
+3. To test the hub, start the server with `WebApplicationFactory<Program>`. Connect with `HttpTransportType.LongPolling` and `HttpMessageHandlerFactory = _ => server.CreateHandler()`. `Hubs/SignalingHubRateLimitTests.cs` shows the pattern. `TestServer` has no socket address, so that file adds a test-only `IStartupFilter` that sets `Connection.RemoteIpAddress` from an `X-Test-Socket-Ip` header. It sets `ForwardedHeaders:KnownProxies` with `UseSetting` and sends `X-Forwarded-For` to set the client IP behind that proxy.
+4. Run: `dotnet test tests/Edzio.SignalingServer.Tests/`
 
 ## Test File Naming Conventions
 
