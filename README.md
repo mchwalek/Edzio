@@ -52,11 +52,15 @@ src/
 tests/
   Edzio.Core.Tests/
   Edzio.SignalingServer.Tests/
+  Edzio.TransferCli.Tests/
+tools/
+  Edzio.TransferCli/      Headless transfer CLI for the VM harness (not shipped)
 benchmarks/
   Edzio.Benchmarks/       BenchmarkDotNet
 infra/                    Bicep templates and OIDC setup script
 .github/workflows/        deploy-signaling-server.yml
 scripts/                  publish-desktop.ps1
+  vm-harness/             Real transfers and UI smoke tests on host + VirtualBox VM
 ```
 
 ## Build and run
@@ -84,10 +88,15 @@ dotnet publish src/Edzio.Desktop/Edzio.Desktop.csproj `
 
 | Project | Total | Passed | Failed | Skipped |
 |---------|------:|-------:|-------:|--------:|
-| Edzio.Core.Tests | 136 | 132 | 0 | 4 |
+| Edzio.Core.Tests | 142 | 138 | 0 | 4 |
 | Edzio.SignalingServer.Tests | 12 | 12 | 0 | 0 |
+| Edzio.TransferCli.Tests | 32 | 32 | 0 | 0 |
 
 The 4 skipped tests are marked `Skip` in the source. Two are WebRTC integration tests that need ICE negotiation over real network interfaces, and two are diagnostic timing benchmarks (`WebRtcChannelLoopbackTest` has 3 of the 4, `FullPipelineBenchmarkTests` has 1). They are meant to be run by hand. The suite uses xUnit, NSubstitute and FluentAssertions. There is no CI workflow that runs tests.
+
+## Real transfers on a VM
+
+`dotnet test` never opens the desktop app or a real network path. `scripts/vm-harness/` does. It drives the app through UI Automation on this PC and in a VirtualBox VM, and runs transfers between the two over LAN and over WebRTC. A UI smoke suite (`Invoke-UiSmoke.ps1`) checks Home, Send, Receive and Settings on both machines, with the real file picker, and runs one transfer started in the UI. Every PR that changes `src/Edzio.Desktop/` or user-visible Core behavior runs it and reports the result in the PR. `tools/Edzio.TransferCli` is a headless CLI for fast loops and nested folders. It does not replace the smoke suite. See `scripts/vm-harness/README.md`.
 
 ## Benchmarks
 

@@ -13,7 +13,9 @@ metadata:
 | ----- | ------- | ----- | ------------- |
 | Core unit tests | `dotnet test tests/Edzio.Core.Tests/` | `tests/Edzio.Core.Tests/**/*.cs` | Transfer engine, chunking, persistence, signaling client, discovery |
 | Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver, ClientKeyResolver, JoinAttemptLimiter (with `FakeTimeProvider`), startup validation of the `PairingRateLimit` options, TrustedProxies config parsing, and hub rate-limit integration tests (`WebApplicationFactory<Program>` with one trusted proxy) |
-| Full suite | `dotnet test Edzio.slnx` | both | 190 tests: 136 Core (4 skipped) + 54 Server. Counts from the last verified run. Run the command for current numbers. |
+| CLI unit tests | `dotnet test tests/Edzio.TransferCli.Tests/` | `tests/Edzio.TransferCli.Tests/**/*.cs` | Command-line parsing and options of `tools/Edzio.TransferCli` |
+| Full suite | `dotnet test Edzio.slnx` | all three | 238 tests: 152 Core (4 skipped) + 32 CLI + 54 Server. Counts from the last verified run. Run the command for current numbers. |
+| VM harness scripts | `powershell.exe -NoProfile -Command "Invoke-Pester -Path scripts/vm-harness/tests"` | `scripts/vm-harness/tests/*.Tests.ps1` | Pure logic of the harness (Pester 3.4) |
 
 Expect 4 skipped tests. Each has `Skip = "..."` in the source:
 
@@ -25,6 +27,8 @@ Expect 4 skipped tests. Each has `Skip = "..."` in the source:
 | `FullPipelineBenchmarkTests.Benchmark_FullPipeline_18MB_RealSqliteAndDisk` | Diagnostic timing benchmark. |
 
 Run a skipped test by hand: remove its `Skip` argument, run it, then restore the argument.
+
+`BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake. It fails about 10% of runs on its own, before any harness change. If it is the only failure, run it alone again before you look for a cause.
 
 `benchmarks/Edzio.Benchmarks` is a BenchmarkDotNet console project, not a test project. `dotnet test` does not run it.
 
@@ -43,6 +47,62 @@ dotnet test Edzio.slnx --filter "FullyQualifiedName~ChunkEngine"
 # Single test class
 dotnet test Edzio.slnx --filter "FullyQualifiedName~TransferSessionSendTests"
 ```
+
+## Real transfers on the VM harness
+
+Unit tests do not open the desktop app and do not use a real network path. `scripts/vm-harness/` does both, with the host and the VirtualBox VM `Win10`. The full guide is `scripts/vm-harness/README.md`.
+
+The scripts need `$env:VM_PASS`. The OpenChamber secret runner provides it. Never print it. Run each script as:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/<script>.ps1 <args>
+```
+
+### UI smoke suite (required)
+
+`Invoke-UiSmoke.ps1` is the UI smoke suite. `Test-HostUia.ps1 -ExePath <full path of Edzio.Desktop.exe>` runs the same page checks on the host alone. `-ExePath` is mandatory, and the script stops the app at that path. Use the harness copy, `%LOCALAPPDATA%\EdzioHarness\app\Edzio.Desktop.exe`. The suite:
+
+- uses the real interface on the host and in the VM,
+- checks Home, Send, Receive and Settings,
+- adds files through the real file picker on both machines,
+- runs one transfer that starts in the UI, from the host to the VM over LAN.
+
+The suite requires every check. No switch skips a check. The headless CLI is for fast loops and does not replace the suite.
+
+Rule: after #13 merges, every PR that changes `src/Edzio.Desktop/` or user-visible Core behavior must run `Invoke-UiSmoke.ps1`. Put the `UI SMOKE: PASS` or `FAIL` line and the failed checks in the PR.
+
+If the picker step is not reliable, fix the script. Never skip or remove the check.
+
+If the app exits after the picker closes, this is bug #28 (https://github.com/mchwalek/Edzio/issues/28). Do not fix it in unrelated work. Keep the evidence folder that the script prints (`host-crash` or `vm-crash` in `-OutDir`). Report the occurrence to the owner. Do not open an issue.
+
+### Other scripts
+
+| Need | Command |
+| ---- | ------- |
+| Publish the app, the CLI and the guest scripts | `Publish-Harness.ps1` (run again after each change) |
+| Done-when round trip: CLI sends, desktop app receives, LAN then WebRTC, both directions | `Invoke-RoundTrip.ps1 -OutDir <dir> -Redact` |
+| One scenario | `Invoke-TransferTest.ps1 -Transport Lan\|WebRtc -Direction HostToVm\|VmToHost -SourceFolder <dir> -FileNames <names> -OutDir <dir>` (`-UiSender` sends from the Send page) |
+| Fast loop, nested folders, Core-only change (CLI on both ends) | `Invoke-HeadlessTransfer.ps1 -Direction <d> -Transport auto\|lan\|webrtc -Source <path> -OutDir <dir>` |
+| Logs and screenshots | `Get-EdzioLogs.ps1 -OutDir <dir> -Since <time>`, `Get-Screenshots.ps1 -OutDir <dir>` |
+
+With `-Redact`, the smoke, round-trip and headless scripts mask public IP addresses in all text files under `-OutDir` (`*.txt`, `*.log`, `*.json`, `*.md`, `*.csv`, `*.xml`). They do not mask images: look at the screenshots before you share them.
+
+### Expected result
+
+Every scenario folder has a `result.json`. A passing scenario shows four things:
+- `ok` is true and `problems` is empty.
+- The file hashes match.
+- Both run logs show the channel type: `TcpTransferChannel` for LAN, `MultiWebRtcChannel` for WebRTC.
+- The CLI printed a `DONE` line.
+
+ The scripts print one `PASS` or `FAIL` line for each scenario and exit with code 0 or 1. The round trip writes `summary.json` and ends with `RESULT: PASS`. The smoke suite writes `ui-smoke-summary.json` and ends with `UI SMOKE: PASS`.
+
+### Limits and recovery
+
+- The guest has a Polish UI. The harness never matches English window names.
+- The UI Send path sends flat folders only. Use `Invoke-HeadlessTransfer.ps1` for nested folders.
+- A WebRTC run switches the VM NIC to NAT. If a run dies before it restores the NIC, run `Set-VmNetworkMode.ps1 -Mode Bridged`.
+- A LAN run can fail with CLI exit code 5 on a host with several NICs. This is a known problem.
 
 ## Test Doubles Available
 
