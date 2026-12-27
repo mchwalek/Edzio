@@ -27,6 +27,31 @@ Describe 'New-TestFileSet' {
     }
 }
 
+Describe 'New-TestFolderTree' {
+    It 'creates the nested tree with 3 files and 2 empty folders and returns its name' {
+        $folder = Join-Path $TestDrive 'tree1'
+        $name = New-TestFolderTree -Folder $folder -RunId 'r1'
+        $name | Should Be 'edzio-r1-tree'
+        $root = Join-Path $folder $name
+        (Get-Item (Join-Path $root 'a.bin')).Length | Should Be 1024
+        (Get-Item (Join-Path $root 'sub\b.bin')).Length | Should Be 307200
+        (Get-Item (Join-Path $root 'sub\deeper\c.bin')).Length | Should Be 1024
+        @(Get-ChildItem -LiteralPath (Join-Path $root 'empty') -Force).Count | Should Be 0
+        @(Get-ChildItem -LiteralPath (Join-Path $root 'sub\empty-too') -Force).Count | Should Be 0
+        @(Get-ChildItem -LiteralPath $root -File -Recurse).Count | Should Be 3
+    }
+
+    It 'writes different contents on two calls' {
+        $a = Join-Path $TestDrive 'treeA'
+        $b = Join-Path $TestDrive 'treeB'
+        $nameA = New-TestFolderTree -Folder $a -RunId 'x'
+        $nameB = New-TestFolderTree -Folder $b -RunId 'x'
+        $hashA = (Get-FileHash -LiteralPath (Join-Path $a "$nameA\sub\b.bin") -Algorithm SHA256).Hash
+        $hashB = (Get-FileHash -LiteralPath (Join-Path $b "$nameB\sub\b.bin") -Algorithm SHA256).Hash
+        $hashA | Should Not Be $hashB
+    }
+}
+
 Describe 'Get-FileHashMap' {
     It 'maps names to lowercase SHA-256 hex and a missing file to null' {
         $folder = Join-Path $TestDrive 'hash'

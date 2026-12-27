@@ -19,17 +19,24 @@ Actions that drive the UI must run in the session of the logged-in user
   download location) opens the Receive page, writes results\<id>.code.json
   { ok, code, downloadLocation } as soon as the code shows, then waits for
   "Transfer Complete!" (timeoutSec, default 300).
-- Send: arguments folder, fileNames, code, timeoutSec. Starts on the Home page
-  of the running app, picks the files with the real file picker and waits
-  for "Transfer complete!".
+- Send: arguments folder, fileNames, code, timeoutSec and the optional
+  folderName. Starts on the Home page of the running app, picks the files
+  with the real file picker, picks folder\folderName with the real folder
+  picker (when folderName is set) and waits for "Transfer complete!".
 - PageSmoke: runs the Receive page check only (Invoke-EdzioPageSmoke
   -ReceiveOnly) and stops the app. Data: { checks, crashEvidence }.
 Actions that need no desktop (guestcontrol run or start):
 - HashFiles: arguments folder, fileNames. Data: { hashes }.
 - HashTree: argument path (a file or a folder). Data: { hashes } in the form
   that a CLI receiver must have (Get-SourceHashMap).
-- HashFolder: argument folder. Data: { hashes } of every file below folder.
-- DeleteFiles: arguments folder, fileNames.
+- HashFolder: argument folder and the optional prefix. Data: { hashes } of
+  every file below folder. With prefix, each key starts with "<prefix>/".
+- ListDirs: argument folder and the optional prefix. Data: { dirs }, the
+  sorted relative paths of folder and of every folder below it
+  (Get-FolderTreeList).
+- DeleteFiles: argument folder and at least one of fileNames and
+  folderNames. Deletes each file, and each folder with all its contents.
+  A folder name must be a plain name (no "\", "/" or "..").
 - RunCli: arguments arguments (string array), timeoutSec. Runs
   Edzio.TransferCli and waits. Data: { exitCode, stdout, stderr, timedOut }.
   ok is true when the exit code is 0.
@@ -175,11 +182,12 @@ try {
             $folder = [string](Get-RequiredArg $request 'folder')
             $fileNames = @(Get-RequiredArg $request 'fileNames' | ForEach-Object { [string]$_ })
             $code = [string](Get-RequiredArg $request 'code')
+            $folderName = [string](Get-Arg $request 'folderName' '')
             $timeoutSec = [int](Get-Arg $request 'timeoutSec' 300)
             $app = $null
             try {
                 $app = Get-RunningApp
-                Start-EdzioSend -ProcessId $app.Process.Id -Window $app.Window -Folder $folder -FileNames $fileNames -Code $code
+                Start-EdzioSend -ProcessId $app.Process.Id -Window $app.Window -Folder $folder -FileNames $fileNames -FolderName $folderName -Code $code
                 Write-GuestLog 'send started'
                 Wait-EdzioSendComplete -Window $app.Window -TimeoutSec $timeoutSec
                 Write-GuestLog 'send complete'
@@ -215,15 +223,33 @@ try {
             $data['hashes'] = Get-SourceHashMap -Path ([string](Get-RequiredArg $request 'path'))
         }
         'HashFolder' {
-            $data['hashes'] = Get-FileTreeHashMap -Root ([string](Get-RequiredArg $request 'folder'))
+            $data['hashes'] = Get-FileTreeHashMap -Root ([string](Get-RequiredArg $request 'folder')) -Prefix ([string](Get-Arg $request 'prefix' ''))
+        }
+        'ListDirs' {
+            $data['dirs'] = [string[]]@(Get-FolderTreeList -Root ([string](Get-RequiredArg $request 'folder')) -Prefix ([string](Get-Arg $request 'prefix' '')))
         }
         'DeleteFiles' {
             $folder = [string](Get-RequiredArg $request 'folder')
+            $fileNames = @(Get-Arg $request 'fileNames' @())
+            $folderNames = @(Get-Arg $request 'folderNames' @())
+            if ($fileNames.Count + $folderNames.Count -eq 0) { throw 'The request has no "fileNames" or "folderNames" value.' }
             $deleted = 0
-            foreach ($name in @(Get-RequiredArg $request 'fileNames')) {
+            foreach ($name in $fileNames) {
                 $path = Join-Path $folder ([string]$name)
                 if (Test-Path -LiteralPath $path -PathType Leaf) {
                     Remove-Item -LiteralPath $path -Force
+                    $deleted++
+                }
+            }
+            foreach ($name in $folderNames) {
+                # Delete only a direct child folder of folder.
+                $text = [string]$name
+                if ([string]::IsNullOrEmpty($text) -or $text -match '[\\/]' -or $text -match '\.\.') {
+                    throw ('The folder name "{0}" is not a plain name.' -f $text)
+                }
+                $path = Join-Path $folder $text
+                if (Test-Path -LiteralPath $path -PathType Container) {
+                    Remove-Item -LiteralPath $path -Recurse -Force
                     $deleted++
                 }
             }

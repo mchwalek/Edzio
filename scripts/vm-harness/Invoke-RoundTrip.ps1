@@ -4,12 +4,14 @@ Runs the round trip: files go from the host to the VM and back, over LAN and ove
 .DESCRIPTION
 For each transport (Lan first, then WebRtc):
 1. WebRtc only: switch the VM NIC to NAT (Set-VmNicNat).
-2. Make a new test file set on the host.
-3. HostToVm: Invoke-TransferTest.ps1 sends the files to the VM.
-4. VmToHost: Invoke-TransferTest.ps1 sends the files that the VM received
-   back to the host. The script then compares the returned files with the
-   host originals.
-5. Delete the received files on both machines.
+2. Make a new test file set and a nested test folder (New-TestFolderTree:
+   3 files in 3 levels and 2 empty folders) on the host.
+3. HostToVm: Invoke-TransferTest.ps1 sends the files and the folder to the VM.
+4. VmToHost: Invoke-TransferTest.ps1 sends the files and the folder that the
+   VM received back to the host. The script then compares the returned files
+   and the returned folder tree, empty folders included, with the host
+   originals.
+5. Delete the received files and folders on both machines.
 6. WebRtc only: switch the NIC back to bridged (Restore-VmNic, in a finally
    block, also after Ctrl+C), wait for a bridged address (not 10.0.2.*) and
    print it.
@@ -96,10 +98,10 @@ function Add-ScenarioResult {
 
 function Invoke-Scenario {
     # Runs Invoke-TransferTest.ps1 -PassThru and returns its result object.
-    param([string]$TransportName, [string]$Direction, [string]$SourceFolder, [string[]]$FileNames)
+    param([string]$TransportName, [string]$Direction, [string]$SourceFolder, [string[]]$FileNames, [string]$SendFolder)
     $folder = Join-Path $outFull (Get-ScenarioName -Transport $TransportName -Direction $Direction)
     $result = @(& $transferScript -Transport $TransportName -Direction $Direction -SourceFolder $SourceFolder -FileNames $FileNames `
-            -OutDir $folder -Redact:$Redact -RestoreNicFirst:($TransportName -eq 'WebRtc') -PassThru) | Select-Object -Last 1
+            -SendFolder $SendFolder -OutDir $folder -Redact:$Redact -RestoreNicFirst:($TransportName -eq 'WebRtc') -PassThru) | Select-Object -Last 1
     if ($null -eq $result) { throw 'Invoke-TransferTest.ps1 returned no result' }
     return $result
 }
@@ -127,6 +129,7 @@ try {
         $hostToVm = $null
         $vmToHost = $null
         $names = @()
+        $treeName = ''
         $hostSource = Join-Path $workDir $transportName.ToLowerInvariant()
         try {
             if ($transportName -eq 'WebRtc') {
@@ -135,22 +138,31 @@ try {
                 Write-Step 'the VM NIC is NAT'
             }
             $names = @(New-TestFileSet -Folder $hostSource -RunId $runId)
+            $treeName = New-TestFolderTree -Folder $hostSource -RunId $runId
             $originals = Get-FileHashMap -Folder $hostSource -FileNames $names
-            Write-Step ('{0}: made {1} test files in {2}' -f $transportName, $names.Count, $hostSource)
+            $treeOriginals = Get-SourceHashMap -Path (Join-Path $hostSource $treeName)
+            Write-Step ('{0}: made {1} test files and the nested folder {2} ({3} files, 2 empty folders) in {4}' -f $transportName, $names.Count, $treeName, $treeOriginals.Count, $hostSource)
 
-            $hostToVm = Invoke-Scenario -TransportName $transportName -Direction HostToVm -SourceFolder $hostSource -FileNames $names
+            $hostToVm = Invoke-Scenario -TransportName $transportName -Direction HostToVm -SourceFolder $hostSource -FileNames $names -SendFolder $treeName
             Add-ScenarioResult $hostToVm
             if (-not $hostToVm.ok) {
                 $vmToHost = New-SkippedTransferResult -Transport $transportName -Direction VmToHost -Reason 'HostToVm failed, the VM has no files to send back'
             }
             else {
-                $vmToHost = Invoke-Scenario -TransportName $transportName -Direction VmToHost -SourceFolder ([string]$hostToVm.receivedFolder) -FileNames $names
-                # Compare the returned files with the host originals.
+                $vmToHost = Invoke-Scenario -TransportName $transportName -Direction VmToHost -SourceFolder ([string]$hostToVm.receivedFolder) -FileNames $names -SendFolder $treeName
+                # Compare the returned files and the returned tree with the host originals.
                 if (-not [string]::IsNullOrEmpty([string]$vmToHost.receivedFolder)) {
                     $returned = Get-FileHashMap -Folder ([string]$vmToHost.receivedFolder) -FileNames $names
+                    $returnedTree = Join-Path ([string]$vmToHost.receivedFolder) $treeName
+                    $treeReturned = Get-FileTreeHashMap -Root $returnedTree -Prefix $treeName
+                    foreach ($key in @($treeOriginals.Keys)) { $originals[$key] = $treeOriginals[$key] }
+                    foreach ($key in @($treeReturned.Keys)) { $returned[$key] = $treeReturned[$key] }
                     $roundTripProblems = @(Compare-FileHashMap -Expected $originals -Actual $returned | ForEach-Object { 'returned file differs from the host original: {0}' -f $_ })
+                    $originalDirs = @(Get-FolderTreeList -Root (Join-Path $hostSource $treeName) -Prefix $treeName)
+                    $returnedDirs = @(Get-FolderTreeList -Root $returnedTree -Prefix $treeName)
+                    $roundTripProblems += @(Compare-FolderList -Expected $originalDirs -Actual $returnedDirs | ForEach-Object { 'returned tree: {0}' -f $_ })
                     Add-ResultProblem -Result $vmToHost -Problems $roundTripProblems
-                    if ($roundTripProblems.Count -eq 0) { Write-Step ('{0}: all {1} returned files match the host originals' -f $transportName, $names.Count) }
+                    if ($roundTripProblems.Count -eq 0) { Write-Step ('{0}: all {1} returned files and all {2} returned folders match the host originals' -f $transportName, $originals.Count, $originalDirs.Count) }
                 }
             }
             Add-ScenarioResult $vmToHost
@@ -168,7 +180,9 @@ try {
                 if ($names.Count -gt 0) {
                     if ($null -ne $hostToVm -and -not [string]::IsNullOrEmpty([string]$hostToVm.receivedFolder)) {
                         try {
-                            Invoke-GuestUiaAction -Action DeleteFiles -Data @{ folder = [string]$hostToVm.receivedFolder; fileNames = $names } -Mode Hidden | Out-Null
+                            $deleteData = @{ folder = [string]$hostToVm.receivedFolder; fileNames = $names }
+                            if (-not [string]::IsNullOrEmpty($treeName)) { $deleteData['folderNames'] = @($treeName) }
+                            Invoke-GuestUiaAction -Action DeleteFiles -Data $deleteData -Mode Hidden | Out-Null
                             Write-Step ('{0}: deleted the received files in the guest folder {1}' -f $transportName, $hostToVm.receivedFolder)
                         }
                         catch {
@@ -180,6 +194,12 @@ try {
                     if ($null -ne $returnedFolderProperty -and -not [string]::IsNullOrEmpty([string]$returnedFolderProperty.Value)) {
                         foreach ($name in $names) {
                             Remove-Item -LiteralPath (Join-Path ([string]$returnedFolderProperty.Value) $name) -Force -ErrorAction SilentlyContinue
+                        }
+                        if (-not [string]::IsNullOrEmpty($treeName)) {
+                            $returnedTreePath = Join-Path ([string]$returnedFolderProperty.Value) $treeName
+                            if (Test-Path -LiteralPath $returnedTreePath -PathType Container) {
+                                Remove-Item -LiteralPath $returnedTreePath -Recurse -Force -ErrorAction SilentlyContinue
+                            }
                         }
                         Write-Step ('{0}: deleted the received files in the host folder {1}' -f $transportName, $returnedFolderProperty.Value)
                     }

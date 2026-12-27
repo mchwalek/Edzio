@@ -59,6 +59,8 @@ $script:SMTO_ABORTIFHUNG = 0x0002
 $script:MessageTimeoutMs = 5000
 $script:PairingCodePattern = '^[A-HJ-NP-Z2-9]{6}$'
 $script:PickerCrashText = 'app exited after the file picker (see #28)'
+# The folder icon (U+1F4C1) at the start of a folder row on the Send page.
+$script:FolderIcon = [char]::ConvertFromUtf32(0x1F4C1)
 
 $A = [System.Windows.Automation.AutomationElement]
 $Scope = [System.Windows.Automation.TreeScope]
@@ -705,6 +707,139 @@ function Select-FilesInOpenDialog {
     if (-not (Test-ProcessRunning -ProcessId $ProcessId)) { throw $script:PickerCrashText }
 }
 
+function Select-FolderInPickerDialog {
+    <#
+    .SYNOPSIS
+    Selects a folder in the folder picker dialog of the app and clicks Select Folder.
+    .DESCRIPTION
+    The function finds the dialog (class #32770) of the process in the same way
+    as Select-FilesInOpenDialog. It writes the full folder path to the folder
+    edit (AutomationId 1152) and clicks Select Folder (AutomationId 1). When the
+    dialog only opens the folder and stays open, the function clicks Select
+    Folder one more time, which selects the open folder. Then it waits until
+    the dialog closes and checks that the app still runs.
+
+    The function finds controls by class name, control id and process only, so
+    it works with a Windows UI in any language. When the step fails and the app
+    still runs, the function closes the dialog (Cancel, control id 2).
+    .EXAMPLE
+    Select-FolderInPickerDialog -ProcessId $process.Id -Path C:\Temp\send\tree
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][ValidateRange(1, [int]::MaxValue)][int]$ProcessId,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$TimeoutSec = 30
+    )
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $state = @{ Clicked = $false; DialogHandle = [IntPtr]::Zero }
+    $editCondition = New-Object System.Windows.Automation.AndCondition(
+        (New-PropertyCondition $A::AutomationIdProperty '1152'),
+        (New-PropertyCondition $A::ClassNameProperty 'Edit'))
+    $selectCondition = New-Object System.Windows.Automation.AndCondition(
+        (New-PropertyCondition $A::AutomationIdProperty '1'),
+        (New-PropertyCondition $A::ClassNameProperty 'Button'))
+    try {
+        $controls = Invoke-WaitLoop -LoopProcessId $ProcessId -LoopTimeoutSec $TimeoutSec -LoopStep {
+            foreach ($candidate in (Get-AppDialogs -ProcessId $ProcessId)) {
+                try {
+                    $edit = $candidate.FindFirst($Scope::Descendants, $editCondition)
+                    $select = $candidate.FindFirst($Scope::Children, $selectCondition)
+                    if ($null -ne $edit -and $null -ne $select) { return @{ Dialog = $candidate; Edit = $edit; Select = $select } }
+                }
+                catch {
+                    # The dialog went away. Try the next one.
+                }
+            }
+            return $null
+        } -LoopTimeoutMessage {
+            'Timed out after {0} s waiting for the folder picker dialog (folder edit 1152, button 1) of process {1}.' -f $TimeoutSec, $ProcessId
+        }
+        $dialogHandle = Get-NonZeroHandle $controls.Dialog 'folder picker dialog'
+        $state.DialogHandle = $dialogHandle
+        $editHandle = Get-NonZeroHandle $controls.Edit 'folder edit (1152)'
+        $selectHandle = Get-NonZeroHandle $controls.Select 'Select Folder button (1)'
+
+        $result = [IntPtr]::Zero
+        $sent = $script:User32::SendMessageTimeout($editHandle, $script:WM_SETTEXT, [IntPtr]::Zero, $Path,
+            $script:SMTO_ABORTIFHUNG, $script:MessageTimeoutMs, [ref]$result)
+        if ($sent -eq [IntPtr]::Zero -or $result -eq [IntPtr]::Zero) {
+            throw ('WM_SETTEXT to the folder edit failed or timed out after {0} ms.' -f $script:MessageTimeoutMs)
+        }
+        if (-not $script:User32::PostMessage($selectHandle, $script:BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)) {
+            throw 'BM_CLICK to the Select Folder button failed.'
+        }
+        $state.Clicked = $true
+
+        $closeState = @{ Clock = [System.Diagnostics.Stopwatch]::StartNew(); SecondClick = $false }
+        $left = [Math]::Max(1, $TimeoutSec - [int]$watch.Elapsed.TotalSeconds)
+        Invoke-WaitLoop -LoopProcessId $ProcessId -LoopTimeoutSec $left -LoopStep {
+            if (-not $script:User32::IsWindow($dialogHandle)) { return $true }
+            if (-not $closeState.SecondClick -and $closeState.Clock.Elapsed.TotalSeconds -ge 3) {
+                # The dialog opened the folder. A second click selects the open folder.
+                $closeState.SecondClick = $true
+                [void]$script:User32::PostMessage($selectHandle, $script:BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+            return $null
+        } -LoopTimeoutMessage {
+            'Timed out after {0} s waiting for the folder picker dialog to close.' -f $TimeoutSec
+        } | Out-Null
+    }
+    catch {
+        $message = $_.Exception.Message
+        if (-not (Test-ProcessRunning -ProcessId $ProcessId)) {
+            if ($state.Clicked) { throw $script:PickerCrashText }
+            throw
+        }
+        $boxText = Get-DialogBoxText -ProcessId $ProcessId -FileDialogHandle $state.DialogHandle
+        if (-not [string]::IsNullOrEmpty($boxText)) { $message += (' Dialog text: "{0}".' -f $boxText) }
+        if (Close-AppDialogs -ProcessId $ProcessId) { $message += ' The harness closed the dialog.' }
+        throw $message
+    }
+    if (-not (Test-ProcessRunning -ProcessId $ProcessId)) { throw $script:PickerCrashText }
+}
+
+function Get-UiaListText {
+    <#
+    .SYNOPSIS
+    Returns the text of each Text element in a list (CollectionView), in tree order.
+    .EXAMPLE
+    Get-UiaListText -Root $window -AutomationId SendSelectedFilesList
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory = $true)][System.Windows.Automation.AutomationElement]$Root,
+        [Parameter(Mandatory = $true)][string]$AutomationId,
+        [int]$TimeoutSec = 10
+    )
+    $list = Wait-UiaElement -Root $Root -AutomationId $AutomationId -TimeoutSec $TimeoutSec
+    $condition = New-PropertyCondition $A::ControlTypeProperty ([System.Windows.Automation.ControlType]::Text)
+    $texts = New-Object System.Collections.Generic.List[string]
+    foreach ($element in @($list.FindAll($Scope::Descendants, $condition))) {
+        try { $texts.Add([string]$element.Current.Name) } catch { }
+    }
+    return , $texts.ToArray()
+}
+
+function Wait-SendFolderRow {
+    # Waits until SendSelectedFilesList has the row of folder FolderName with its
+    # file count, for example "<folder icon> tree (3 files, 302 KB)". Returns the row text.
+    param($Window, [string]$FolderName, [int]$TimeoutSec)
+    $appPid = Get-RootProcessId $Window
+    $pattern = '^' + [regex]::Escape($script:FolderIcon + ' ' + $FolderName + ' (') + '\d+ files?, '
+    $last = @{ Text = '' }
+    return Invoke-WaitLoop -LoopProcessId $appPid -LoopTimeoutSec $TimeoutSec -LoopStep {
+        # Get-UiaListText returns one string array. Do not wrap it in @().
+        [string[]]$texts = Get-UiaListText -Root $Window -AutomationId 'SendSelectedFilesList' -TimeoutSec 5
+        $last.Text = ($texts -join ' | ')
+        foreach ($text in $texts) { if ($text -match $pattern) { return $text } }
+        return $null
+    } -LoopTimeoutMessage {
+        'Timed out after {0} s waiting for the folder row of "{1}" in "SendSelectedFilesList" (rows "{2}").' -f $TimeoutSec, $FolderName, $last.Text
+    }
+}
+
 function Get-EdzioDownloadLocation {
     <#
     .SYNOPSIS
@@ -818,11 +953,13 @@ function Start-EdzioSend {
     .DESCRIPTION
     Starts on the Home page. Clicks HomeSendButton and SendPickFilesButton,
     selects the files with Select-FilesInOpenDialog and checks that
-    SendSelectedFilesList shows one item for each file. Then it sets
-    SendPairingCodeEntry, waits until SendNowButton is enabled (the signaling
-    connection is up) and clicks it.
+    SendSelectedFilesList shows one item for each file. With FolderName it
+    then clicks SendPickFolderButton, selects Folder\FolderName with
+    Select-FolderInPickerDialog and checks that the list has one more item.
+    Then it sets SendPairingCodeEntry, waits until SendNowButton is enabled
+    (the signaling connection is up) and clicks it.
     .EXAMPLE
-    Start-EdzioSend -ProcessId $process.Id -Window $window -Folder C:\Temp\send -FileNames $names -Code ABC234
+    Start-EdzioSend -ProcessId $process.Id -Window $window -Folder C:\Temp\send -FileNames $names -FolderName tree -Code ABC234
     #>
     [CmdletBinding()]
     param(
@@ -831,6 +968,7 @@ function Start-EdzioSend {
         [Parameter(Mandatory = $true)][string]$Folder,
         [Parameter(Mandatory = $true)][string[]]$FileNames,
         [Parameter(Mandatory = $true)][string]$Code,
+        [string]$FolderName = '',
         [int]$TimeoutSec = 120
     )
     Invoke-UiaButton -Root $Window -AutomationId 'HomeSendButton' -TimeoutSec $TimeoutSec
@@ -839,6 +977,16 @@ function Start-EdzioSend {
     $count = Get-UiaListItemCount -Root $Window -AutomationId 'SendSelectedFilesList' -ExpectedCount $FileNames.Count -TimeoutSec $TimeoutSec
     if ($count -ne $FileNames.Count) {
         throw ('"SendSelectedFilesList" shows {0} items, expected {1}.' -f $count, $FileNames.Count)
+    }
+    if (-not [string]::IsNullOrEmpty($FolderName)) {
+        Invoke-UiaButton -Root $Window -AutomationId 'SendPickFolderButton' -TimeoutSec $TimeoutSec
+        Select-FolderInPickerDialog -ProcessId $ProcessId -Path (Join-Path $Folder $FolderName) -TimeoutSec $TimeoutSec
+        $expected = $FileNames.Count + 1
+        $count = Get-UiaListItemCount -Root $Window -AutomationId 'SendSelectedFilesList' -ExpectedCount $expected -TimeoutSec $TimeoutSec
+        if ($count -ne $expected) {
+            throw ('"SendSelectedFilesList" shows {0} items after the folder pick, expected {1}.' -f $count, $expected)
+        }
+        Wait-SendFolderRow -Window $Window -FolderName $FolderName -TimeoutSec $TimeoutSec | Out-Null
     }
     Set-UiaText -Root $Window -AutomationId 'SendPairingCodeEntry' -Text $Code -TimeoutSec $TimeoutSec
     Invoke-UiaButton -Root $Window -AutomationId 'SendNowButton' -TimeoutSec $TimeoutSec
@@ -889,7 +1037,10 @@ function Invoke-EdzioPageSmoke {
     Settings: the download location is an existing folder, the signaling URL
     and the build info are not empty, and the back button returns to Home.
     Send: the Send page opens, the real file picker adds all files to
-    SendSelectedFilesList, and the back button returns to Home.
+    SendSelectedFilesList, and the back button returns to Home. With
+    FolderName, two more Send checks run before the back button: the folder
+    picker adds Folder\FolderName as one more item with a folder row, and
+    the Clear button empties the list.
     Receive: the Receive page shows a 6-character pairing code.
     With -ReceiveOnly the function runs only the Receive check, and Folder and
     FileNames are not needed.
@@ -907,6 +1058,7 @@ function Invoke-EdzioPageSmoke {
         [Parameter(Mandatory = $true)][System.Windows.Automation.AutomationElement]$Window,
         [string]$Folder = '',
         [string[]]$FileNames = @(),
+        [string]$FolderName = '',
         [switch]$ReceiveOnly,
         [int]$TimeoutSec = 120
     )
@@ -1000,6 +1152,26 @@ function Invoke-EdzioPageSmoke {
         }
         '{0} of {1} items in SendSelectedFilesList' -f $count, $FileNames.Count
     } $script:PickerCrashText
+    if (-not [string]::IsNullOrEmpty($FolderName)) {
+        & $run 'Send' 'folder picker adds a folder' {
+            Invoke-UiaButton -Root $Window -AutomationId 'SendPickFolderButton' -TimeoutSec $short
+            Select-FolderInPickerDialog -ProcessId $appPid -Path (Join-Path $Folder $FolderName) -TimeoutSec $short
+            $expected = $FileNames.Count + 1
+            $count = Get-UiaListItemCount -Root $Window -AutomationId 'SendSelectedFilesList' -ExpectedCount $expected -TimeoutSec 10
+            if ($count -ne $expected) {
+                throw ('"SendSelectedFilesList" shows {0} items after the folder pick, expected {1}.' -f $count, $expected)
+            }
+            $row = Wait-SendFolderRow -Window $Window -FolderName $FolderName -TimeoutSec $short
+            # Remove the folder icon, so the console and the JSON show plain text.
+            '{0} items, folder row "{1}"' -f $count, $row.Substring($script:FolderIcon.Length + 1)
+        } $script:PickerCrashText
+        & $run 'Send' 'Clear empties the list' {
+            Invoke-UiaButton -Root $Window -AutomationId 'SendClearButton' -TimeoutSec $short
+            $count = Get-UiaListItemCount -Root $Window -AutomationId 'SendSelectedFilesList' -ExpectedCount 0 -TimeoutSec 10
+            if ($count -ne 0) { throw ('"SendSelectedFilesList" shows {0} items after Clear, expected 0.' -f $count) }
+            '0 items'
+        }
+    }
     & $run 'Send' 'back to Home' {
         Invoke-EdzioBack -Window $Window -TimeoutSec $short
         Wait-UiaElement -Root $Window -AutomationId 'HomeReceiveButton' -TimeoutSec $short | Out-Null
@@ -1116,6 +1288,8 @@ Export-ModuleMember -Function @(
     'Get-UiaListItemCount',
     'Invoke-EdzioBack',
     'Select-FilesInOpenDialog',
+    'Select-FolderInPickerDialog',
+    'Get-UiaListText',
     'Get-EdzioDownloadLocation',
     'Start-EdzioReceive',
     'Wait-EdzioReceiveComplete',

@@ -30,6 +30,12 @@ HostToVm or VmToHost.
 The folder of the files to send. A guest path for VmToHost.
 .PARAMETER FileNames
 The names of the files in SourceFolder.
+.PARAMETER SendFolder
+The optional name of a folder in SourceFolder. The sender sends it with the
+files, as one folder item (CLI path, or the folder picker of the Send page).
+The script then also compares the hashes of every file in the received tree
+and checks that each folder of the source tree, empty folders included, is
+in the received tree.
 .PARAMETER OutDir
 The folder for result.json, the logs, the CLI output and the screenshots.
 .PARAMETER TimeoutSec
@@ -56,6 +62,7 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('HostToVm', 'VmToHost')][string]$Direction,
     [Parameter(Mandatory = $true)][string]$SourceFolder,
     [Parameter(Mandatory = $true)][string[]]$FileNames,
+    [string]$SendFolder = '',
     [Parameter(Mandatory = $true)][string]$OutDir,
     [int]$TimeoutSec = 0,
     [switch]$UiSender,
@@ -106,7 +113,9 @@ function Write-Step {
 
 $senderText = 'CLI --transport {0}' -f $transportArg
 if ($UiSender) { $senderText = 'desktop Send page with the file picker' }
-Write-Step ('sender {0} ({1}), receiver {2} (desktop Receive page), expect {3}, timeout {4} s, {5} files from {6}' -f $senderSide, $senderText, $receiverSide, $expected, $TimeoutSec, $FileNames.Count, $SourceFolder)
+$folderText = ''
+if (-not [string]::IsNullOrEmpty($SendFolder)) { $folderText = (' and folder {0}' -f $SendFolder) }
+Write-Step ('sender {0} ({1}), receiver {2} (desktop Receive page), expect {3}, timeout {4} s, {5} files{6} from {7}' -f $senderSide, $senderText, $receiverSide, $expected, $TimeoutSec, $FileNames.Count, $folderText, $SourceFolder)
 
 if ($WhatIf) {
     $checks = @(Test-ScenarioPrerequisite -NeedHostCli:(-not $UiSender -and $Direction -eq 'HostToVm'))
@@ -125,6 +134,7 @@ $extra = [ordered]@{
     scenario        = $scenario
     outDir          = $outFull
     fileNames       = [string[]]$FileNames
+    sendFolder      = $SendFolder
     sourceFolder    = $SourceFolder
     receivedOn      = $receiverSide
     receivedFolder  = $null
@@ -191,7 +201,25 @@ try {
     }
     $missing = @($sourceHashes.Keys | Where-Object { $null -eq $sourceHashes[$_] })
     if ($missing.Count -gt 0) { throw ('source files missing on the {0}: {1}' -f $senderSide, ($missing -join ', ')) }
-    Write-Step ('hashed {0} source files on the {1}' -f $sourceHashes.Count, $senderSide)
+    $sourceDirs = @()
+    if (-not [string]::IsNullOrEmpty($SendFolder)) {
+        if ($Direction -eq 'HostToVm') {
+            $treePath = Join-Path $SourceFolder $SendFolder
+            if (-not (Test-Path -LiteralPath $treePath -PathType Container)) { throw ('source folder missing on the host: {0}' -f $treePath) }
+            $treeHashes = Get-SourceHashMap -Path $treePath
+            $sourceDirs = @(Get-FolderTreeList -Root $treePath -Prefix $SendFolder)
+        }
+        else {
+            $treePath = '{0}\{1}' -f $SourceFolder.TrimEnd('\'), $SendFolder
+            $treeResult = Invoke-GuestUiaAction -Action HashTree -Data @{ path = $treePath } -Mode Hidden
+            $treeHashes = ConvertTo-HashMap -InputObject $treeResult.hashes
+            $dirResult = Invoke-GuestUiaAction -Action ListDirs -Data @{ folder = $treePath; prefix = $SendFolder } -Mode Hidden
+            $sourceDirs = @($dirResult.dirs | ForEach-Object { [string]$_ })
+        }
+        if ($sourceDirs.Count -eq 0) { throw ('source folder missing on the {0}: {1}' -f $senderSide, $treePath) }
+        foreach ($key in @($treeHashes.Keys)) { $sourceHashes[$key] = $treeHashes[$key] }
+    }
+    Write-Step ('hashed {0} source files and listed {1} source folders on the {2}' -f $sourceHashes.Count, $sourceDirs.Count, $senderSide)
 
     # 2. Receiver: fresh app launch, download folder, pairing code.
     $step = 'receiver start'
@@ -223,14 +251,16 @@ try {
     if (-not $UiSender) {
         if ($Direction -eq 'HostToVm') {
             $paths = @($FileNames | ForEach-Object { Join-Path $SourceFolder $_ })
+            if (-not [string]::IsNullOrEmpty($SendFolder)) { $paths += (Join-Path $SourceFolder $SendFolder) }
             $cliArguments = New-CliSendArgumentList -Path $paths -Code $code -Transport $transportArg -TimeoutSec $TimeoutSec
-            Write-Step ('run the host CLI: send {0} files --transport {1} --timeout {2}' -f $paths.Count, $transportArg, $TimeoutSec)
+            Write-Step ('run the host CLI: send {0} paths --transport {1} --timeout {2}' -f $paths.Count, $transportArg, $TimeoutSec)
             $cli = Invoke-HostCli -Arguments $cliArguments -Name 'cli-send' -OutDir $outFull -TimeoutSec ($TimeoutSec + $grace)
         }
         else {
             $paths = @($FileNames | ForEach-Object { '{0}\{1}' -f $SourceFolder.TrimEnd('\'), $_ })
+            if (-not [string]::IsNullOrEmpty($SendFolder)) { $paths += ('{0}\{1}' -f $SourceFolder.TrimEnd('\'), $SendFolder) }
             $cliArguments = New-CliSendArgumentList -Path $paths -Code $code -Transport $transportArg -TimeoutSec $TimeoutSec
-            Write-Step ('run the guest CLI: send {0} files --transport {1} --timeout {2}' -f $paths.Count, $transportArg, $TimeoutSec)
+            Write-Step ('run the guest CLI: send {0} paths --transport {1} --timeout {2}' -f $paths.Count, $transportArg, $TimeoutSec)
             $cli = Invoke-GuestCli -Arguments $cliArguments -Name 'cli-send' -OutDir $outFull -TimeoutSec $TimeoutSec
         }
         $parsed = ConvertFrom-CliOutput -StdOut $cli.StdOut -StdErr $cli.StdErr
@@ -239,7 +269,7 @@ try {
         $doneText = 'no DONE line'
         if ($null -ne $extra.cliDone) { $doneText = $extra.cliDone }
         Write-Step ('sender CLI exit {0} ({1}), {2}; output in {3}' -f $cli.ExitCode, (Get-CliExitCodeName -ExitCode $cli.ExitCode), $doneText, (Join-Path $outFull 'cli-send.stdout.txt'))
-        foreach ($problem in @(Get-CliProblem -Role 'sender' -ExitCode $cli.ExitCode -StdOut $cli.StdOut -StdErr $cli.StdErr -ExpectedChannel $expected -ExpectedFiles $FileNames.Count -TimedOut:$cli.TimedOut)) {
+        foreach ($problem in @(Get-CliProblem -Role 'sender' -ExitCode $cli.ExitCode -StdOut $cli.StdOut -StdErr $cli.StdErr -ExpectedChannel $expected -ExpectedFiles $sourceHashes.Count -TimedOut:$cli.TimedOut)) {
             Add-Problem $problem
         }
     }
@@ -248,7 +278,7 @@ try {
         try {
             $hostApp = Invoke-WithoutVmPassword { Start-EdzioApp -ExePath $HostExePath }
             $hostWindow = Get-EdzioWindow -ProcessId $hostApp.Id -TimeoutSec 10
-            Start-EdzioSend -ProcessId $hostApp.Id -Window $hostWindow -Folder $SourceFolder -FileNames $FileNames -Code $code
+            Start-EdzioSend -ProcessId $hostApp.Id -Window $hostWindow -Folder $SourceFolder -FileNames $FileNames -FolderName $SendFolder -Code $code
             Wait-EdzioSendComplete -Window $hostWindow -TimeoutSec $TimeoutSec
             Write-Step 'host Send page shows "Transfer complete!"'
         }
@@ -266,7 +296,7 @@ try {
     else {
         Write-Step 'start the VM sender app and send with the file picker'
         Invoke-GuestUiaAction -Action StartApp -Mode Interactive -TimeoutSec 120 | Out-Null
-        $send = Invoke-GuestUiaAction -Action Send -Data @{ folder = $SourceFolder; fileNames = $FileNames; code = $code; timeoutSec = $TimeoutSec } -Mode Interactive -TimeoutSec ($TimeoutSec + 180) -NoThrow
+        $send = Invoke-GuestUiaAction -Action Send -Data @{ folder = $SourceFolder; fileNames = $FileNames; folderName = $SendFolder; code = $code; timeoutSec = $TimeoutSec } -Mode Interactive -TimeoutSec ($TimeoutSec + 180) -NoThrow
         if (-not $send.ok) {
             $crash = $send.PSObject.Properties['crashEvidence']
             if ($null -ne $crash -and $null -ne $crash.Value) {
@@ -332,9 +362,30 @@ try {
     else {
         $actual = Get-FileHashMap -Folder $extra.receivedFolder -FileNames $FileNames
     }
+    $receivedDirs = @()
+    if (-not [string]::IsNullOrEmpty($SendFolder)) {
+        if ($Direction -eq 'HostToVm') {
+            $receivedTree = '{0}\{1}' -f ([string]$extra.receivedFolder).TrimEnd('\'), $SendFolder
+            $treeResult = Invoke-GuestUiaAction -Action HashFolder -Data @{ folder = $receivedTree; prefix = $SendFolder } -Mode Hidden
+            $treeActual = ConvertTo-HashMap -InputObject $treeResult.hashes
+            $dirResult = Invoke-GuestUiaAction -Action ListDirs -Data @{ folder = $receivedTree; prefix = $SendFolder } -Mode Hidden
+            $receivedDirs = @($dirResult.dirs | ForEach-Object { [string]$_ })
+        }
+        else {
+            $receivedTree = Join-Path $extra.receivedFolder $SendFolder
+            $treeActual = Get-FileTreeHashMap -Root $receivedTree -Prefix $SendFolder
+            $receivedDirs = @(Get-FolderTreeList -Root $receivedTree -Prefix $SendFolder)
+        }
+        foreach ($key in @($treeActual.Keys)) { $actual[$key] = $treeActual[$key] }
+    }
     $hashProblems = @(Compare-FileHashMap -Expected $sourceHashes -Actual $actual)
     foreach ($problem in $hashProblems) { Add-Problem ('received files on the {0}: {1}' -f $receiverSide, $problem) }
-    if ($hashProblems.Count -eq 0) { Write-Step ('all {0} received files match the source hashes' -f $FileNames.Count) }
+    if ($hashProblems.Count -eq 0) { Write-Step ('all {0} received files match the source hashes' -f $sourceHashes.Count) }
+    if (-not [string]::IsNullOrEmpty($SendFolder)) {
+        $dirProblems = @(Compare-FolderList -Expected $sourceDirs -Actual $receivedDirs)
+        foreach ($problem in $dirProblems) { Add-Problem ('received tree on the {0}: {1}' -f $receiverSide, $problem) }
+        if ($dirProblems.Count -eq 0) { Write-Step ('all {0} source folders, empty folders included, are in the received tree' -f $sourceDirs.Count) }
+    }
     $interrupted = $false
 }
 catch {
