@@ -96,7 +96,7 @@ The 4 skipped tests are marked `Skip` in the source. Two are WebRTC integration 
 
 ## Real transfers on a VM
 
-`dotnet test` never opens the desktop app or a real network path. `scripts/vm-harness/` does. It drives the app through UI Automation on this PC and in a VirtualBox VM, and runs transfers between the two over LAN and over WebRTC. A UI smoke suite (`Invoke-UiSmoke.ps1`) checks Home, Send, Receive and Settings on both machines, with the real file picker, and runs one transfer started in the UI. Every PR that changes `src/Edzio.Desktop/` or user-visible Core behavior runs it and reports the result in the PR. `tools/Edzio.TransferCli` is a headless CLI for fast loops and nested folders. It does not replace the smoke suite. See `scripts/vm-harness/README.md`.
+`dotnet test` never opens the desktop app or a real network path. `scripts/vm-harness/` does. It drives the app through UI Automation on this PC and in a VirtualBox VM, and runs transfers between the two over LAN and over WebRTC. A UI smoke suite (`Invoke-UiSmoke.ps1`) checks Home, Send, Receive and Settings on this PC (with the real file picker) and the Receive page in the VM, and runs one transfer started in the UI. Every PR that changes `src/Edzio.Desktop/` or user-visible Core behavior runs it and reports the result in the PR. `tools/Edzio.TransferCli` is a headless CLI for fast loops and nested folders. It does not replace the smoke suite. See `scripts/vm-harness/README.md`.
 
 ## Benchmarks
 

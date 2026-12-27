@@ -1,8 +1,9 @@
-﻿using Edzio.Core.Transfer;
+using System.CommandLine;
+using Edzio.Core.Transfer;
 
 namespace Edzio.TransferCli;
 
-/// <summary>Reads the command line by hand. The CLI has no argument-parsing package.</summary>
+/// <summary>Reads the command line with System.CommandLine, then applies the rules of this CLI.</summary>
 public static class CliParser
 {
     /// <summary>The text that <c>--help</c> and a bad command line print.</summary>
@@ -31,80 +32,79 @@ public static class CliParser
         Exit codes: 0 ok, 1 unexpected failure or Ctrl+C, 2 bad arguments (also an --out folder that cannot be created), 3 signaling failed, 4 join failed, 5 channel failed, 6 transfer failed, 7 timeout.
         """;
 
-    private static readonly string[] ValueOptions = { "--out", "--server", "--transport", "--code-file", "--timeout", "--code" };
-
     /// <summary>Parses the command line.</summary>
     /// <param name="args">The arguments without the program name.</param>
-    /// <returns>The options, or the reason that the line is not valid.</returns>
+    /// <returns>The options, the reason that the line is not valid, or the help request.</returns>
     public static CliParseResult Parse(IReadOnlyList<string> args)
     {
+        // Each command has its own options, so an option of the other command is an unknown option.
+        var help = new Option<bool>("--help", "-h", "/?") { Recursive = true };
+        var transport = new Option<string>("--transport") { DefaultValueFactory = _ => "auto" };
+        transport.AcceptOnlyFromAmong("auto", "lan", "webrtc");
+        var server = new Option<string>("--server") { DefaultValueFactory = _ => CliDefaults.SignalingUrl };
+        var timeout = new Option<int>("--timeout") { DefaultValueFactory = _ => CliDefaults.TimeoutSeconds };
+        timeout.Validators.Add(result =>
+        {
+            var text = result.Tokens.Count > 0 ? result.Tokens[0].Value : null;
+            if (text is not null && (!int.TryParse(text, out var seconds) || seconds < 1 || seconds > 86400))
+                result.AddError($"--timeout must be a whole number of seconds from 1 to 86400, not '{text}'");
+        });
+
+        var outDir = new Option<string>("--out");
+        var codeFile = new Option<string>("--code-file");
+        var receive = new Command("receive") { outDir, codeFile, server, transport, timeout };
+
+        var code = new Option<string>("--code");
+        var paths = new Argument<string[]>("path") { Arity = ArgumentArity.ZeroOrMore };
+        var send = new Command("send") { paths, code, server, transport, timeout };
+
+        var root = new RootCommand();
+        root.Options.Clear(); // Drops the built-in help and version options. The help option above replaces them.
+        root.Directives.Clear();
+        root.Options.Add(help);
+        root.Subcommands.Add(receive);
+        root.Subcommands.Add(send);
+
+        var parsed = root.Parse(args, new ParserConfiguration { ResponseFileTokenReplacer = null });
+        if (parsed.GetValue(help))
+            return new CliParseResult(null, null, HelpRequested: true);
         if (args.Count == 0)
             return Fail("missing command (receive or send)");
-        if (IsHelpRequested(args))
-            return new CliParseResult(null, null, HelpRequested: true);
+        if (args[0] is not ("receive" or "send"))
+            return Fail($"unknown command '{args[0]}' (use receive or send)");
+        if (parsed.Errors.Count > 0)
+            return Fail(parsed.Errors[0].Message);
 
-        CliCommand command;
-        switch (args[0])
-        {
-            case "receive": command = CliCommand.Receive; break;
-            case "send": command = CliCommand.Send; break;
-            default: return Fail($"unknown command '{args[0]}' (use receive or send)");
-        }
+        var command = parsed.CommandResult.Command;
+        if (command != receive && command != send)
+            return Fail("missing command (receive or send)");
 
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        var paths = new List<string>();
-        for (var i = 1; i < args.Count; i++)
-        {
-            var arg = args[i];
-            if (!arg.StartsWith("--", StringComparison.Ordinal))
-            {
-                paths.Add(arg);
-                continue;
-            }
-            if (!ValueOptions.Contains(arg))
-                return Fail($"unknown option '{arg}'");
-            if (i + 1 >= args.Count)
-                return Fail($"option {arg} needs a value");
-            if (!values.TryAdd(arg, args[++i]))
-                return Fail($"option {arg} appears twice");
-        }
-
-        var server = values.GetValueOrDefault("--server", CliDefaults.SignalingUrl);
-        if (string.IsNullOrWhiteSpace(server))
+        var serverUrl = parsed.GetValue(server)!;
+        if (string.IsNullOrWhiteSpace(serverUrl))
             return Fail("--server must not be empty");
+        var transportOptions = ParseTransport(parsed.GetValue(transport)!)!;
+        var limit = TimeSpan.FromSeconds(parsed.GetValue(timeout));
 
-        var transport = ParseTransport(values.GetValueOrDefault("--transport", "auto"));
-        if (transport is null)
-            return Fail($"unknown --transport '{values["--transport"]}' (use auto, lan or webrtc)");
-
-        var timeoutSeconds = CliDefaults.TimeoutSeconds;
-        if (values.TryGetValue("--timeout", out var timeoutText)
-            && (!int.TryParse(timeoutText, out timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400))
-            return Fail($"--timeout must be a whole number of seconds from 1 to 86400, not '{timeoutText}'");
-        var timeout = TimeSpan.FromSeconds(timeoutSeconds);
-
-        if (command == CliCommand.Receive)
+        if (command == receive)
         {
-            if (paths.Count > 0)
-                return Fail($"receive takes no paths (found '{paths[0]}')");
-            if (values.ContainsKey("--code"))
-                return Fail("--code applies to send only");
-            if (!values.TryGetValue("--out", out var outDir) || string.IsNullOrWhiteSpace(outDir))
+            var outText = parsed.GetValue(outDir);
+            if (string.IsNullOrWhiteSpace(outText))
                 return Fail("receive needs --out <dir>");
-            var codeFile = values.TryGetValue("--code-file", out var cf) ? Path.GetFullPath(cf) : null;
+            var codeFileText = parsed.GetValue(codeFile);
             return new CliParseResult(
-                new CliOptions(command, Path.GetFullPath(outDir), Array.Empty<string>(), null, server, transport, codeFile, timeout),
+                new CliOptions(CliCommand.Receive, Path.GetFullPath(outText), Array.Empty<string>(), null, serverUrl, transportOptions,
+                    codeFileText is null ? null : Path.GetFullPath(codeFileText), limit),
                 null);
         }
 
-        if (values.ContainsKey("--out") || values.ContainsKey("--code-file"))
-            return Fail("--out and --code-file apply to receive only");
-        if (paths.Count == 0)
+        var pathValues = parsed.GetValue(paths) ?? Array.Empty<string>();
+        if (pathValues.Length == 0)
             return Fail("send needs at least one path");
-        if (!values.TryGetValue("--code", out var code) || string.IsNullOrWhiteSpace(code))
+        var codeText = parsed.GetValue(code);
+        if (string.IsNullOrWhiteSpace(codeText))
             return Fail("send needs --code <CODE>");
 
-        var fullPaths = paths.Select(Path.GetFullPath).ToArray();
+        var fullPaths = pathValues.Select(Path.GetFullPath).ToArray();
         var parents = fullPaths.Select(ParentOf).ToArray();
         if (parents.Any(p => p is null))
             return Fail("a send path must not be a drive root");
@@ -112,18 +112,8 @@ public static class CliParser
             return Fail("all send paths must be in the same parent folder");
 
         return new CliParseResult(
-            new CliOptions(command, null, fullPaths, code.Trim().ToUpperInvariant(), server, transport, null, timeout),
+            new CliOptions(CliCommand.Send, null, fullPaths, codeText.Trim().ToUpperInvariant(), serverUrl, transportOptions, null, limit),
             null);
-    }
-
-    private static bool IsHelpRequested(IReadOnlyList<string> args)
-    {
-        for (var i = 0; i < args.Count; i++)
-        {
-            if (args[i] is "--help" or "-h" or "/?") return true;
-            if (ValueOptions.Contains(args[i])) i++;
-        }
-        return false;
     }
 
     /// <summary>Returns the command line for the log, without the value of <c>--code</c>.</summary>

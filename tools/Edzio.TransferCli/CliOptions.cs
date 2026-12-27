@@ -44,8 +44,13 @@ public sealed record CliOptions(
     string? CodeFile,
     TimeSpan Timeout);
 
-/// <summary>The result of <see cref="CliParser.Parse"/>.</summary>
-/// <param name="Options">The options. Null when the parse failed or help was requested.</param>
-/// <param name="Error">The reason that the parse failed. Null when it succeeded.</param>
-/// <param name="HelpRequested">True when the user asked for help.</param>
+/// <summary>
+/// The result of <see cref="CliParser.Parse"/>. Exactly one of three cases holds.
+/// On success, <c>Options</c> is set and <c>Error</c> is null.
+/// When the parse fails, <c>Error</c> is set and <c>Options</c> is null.
+/// When the user asked for help, <c>HelpRequested</c> is true and both <c>Options</c> and <c>Error</c> are null.
+/// </summary>
+/// <param name="Options">The options. Set only when the parse succeeded.</param>
+/// <param name="Error">The reason that the parse failed. Set only when the parse failed.</param>
+/// <param name="HelpRequested">True when the user asked for help. Then <c>Options</c> and <c>Error</c> are both null.</param>
 public sealed record CliParseResult(CliOptions? Options, string? Error, bool HelpRequested = false);
