@@ -37,8 +37,9 @@ public class LanAdvertisementCatcherTests
     }
 
     [Fact]
-    public async Task Dispose_StopsListening()
+    public void Dispose_StopsListening()
     {
+        // Checks that Dispose unsubscribes from the signaling event, so a late advertisement is ignored.
         var paired = new PairedFakeSignaling();
         var catcher = new LanAdvertisementCatcher(paired.Offerer);
         catcher.Dispose();
@@ -46,7 +47,6 @@ public class LanAdvertisementCatcherTests
         paired.Offerer.SimulateIceCandidateReceived(ClosedPortAdvertisementJson());
 
         catcher.Advertisement.IsCompleted.Should().BeFalse();
-        await Task.CompletedTask;
     }
 
     [Fact(Timeout = 30000)]

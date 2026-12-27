@@ -110,6 +110,7 @@ public static class TransferChannelNegotiator
         }
         else
         {
+            // No check for AllowWebRtc here: ValidatePaths throws when both legs are off, so it is true.
             logger?.LogInformation("[Negotiator] LAN-direct disabled by options — using WebRTC.");
             await WaitForReceiverReadyAsync(signaling, logger, earlyAdvertisement, ct);
         }
