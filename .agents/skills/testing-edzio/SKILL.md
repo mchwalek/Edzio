@@ -14,7 +14,7 @@ metadata:
 | Core unit tests | `dotnet test tests/Edzio.Core.Tests/` | `tests/Edzio.Core.Tests/**/*.cs` | Transfer engine, chunking, persistence, signaling client, discovery |
 | Server unit tests | `dotnet test tests/Edzio.SignalingServer.Tests/` | `tests/Edzio.SignalingServer.Tests/**/*.cs` | PairingCodeService code generation and matching, ServerPortResolver, ClientKeyResolver, JoinAttemptLimiter (with `FakeTimeProvider`), startup validation of the `PairingRateLimit` options, TrustedProxies config parsing, and hub rate-limit integration tests (`WebApplicationFactory<Program>` with one trusted proxy) |
 | CLI unit tests | `dotnet test tests/Edzio.TransferCli.Tests/` | `tests/Edzio.TransferCli.Tests/**/*.cs` | Command-line parsing and options of `tools/Edzio.TransferCli` |
-| Full suite | `dotnet test Edzio.slnx` | all three | 238 tests: 152 Core (4 skipped) + 32 CLI + 54 Server. Counts from the last verified run. Run the command for current numbers. |
+| Full suite | `dotnet test Edzio.slnx` | all three | 296 tests: 210 Core (4 skipped) + 32 CLI + 54 Server. Counts from the last verified run. Run the command for current numbers. |
 | VM harness scripts | `powershell.exe -NoProfile -Command "Invoke-Pester -Path scripts/vm-harness/tests"` | `scripts/vm-harness/tests/*.Tests.ps1` | Pure logic of the harness (Pester 3.4) |
 
 Expect 4 skipped tests. Each has `Skip = "..."` in the source:
@@ -65,7 +65,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/<scri
 - uses the real interface on the host and in the VM,
 - checks Home, Send, Receive and Settings on the host, and only Receive in the VM,
 - adds files through the real file picker on the host,
-- runs one transfer that starts in the UI, from the host to the VM over LAN.
+- adds a nested folder through the real folder picker on the host, and empties the list with Clear,
+- runs one transfer that starts in the UI, from the host to the VM over LAN. The transfer sends 4 files and a nested folder with 2 empty folders.
 
 The suite requires every check. No switch skips a check. The headless CLI is for fast loops and does not replace the suite.
 
@@ -81,8 +82,8 @@ If the app exits after the picker closes, this is bug #28 (https://github.com/mc
 | ---- | ------- |
 | Publish the app, the CLI and the guest scripts | `Publish-Harness.ps1` (run again after each change) |
 | Done-when round trip: CLI sends, desktop app receives, LAN then WebRTC, both directions | `Invoke-RoundTrip.ps1 -OutDir <dir> -Redact` |
-| One scenario | `Invoke-TransferTest.ps1 -Transport Lan\|WebRtc -Direction HostToVm\|VmToHost -SourceFolder <dir> -FileNames <names> -OutDir <dir>` (`-UiSender` sends from the Send page) |
-| Fast loop, nested folders, Core-only change (CLI on both ends) | `Invoke-HeadlessTransfer.ps1 -Direction <d> -Transport auto\|lan\|webrtc -Source <path> -OutDir <dir>` |
+| One scenario | `Invoke-TransferTest.ps1 -Transport Lan\|WebRtc -Direction HostToVm\|VmToHost -SourceFolder <dir> -FileNames <names> -OutDir <dir>` (`-UiSender` sends from the Send page. `-SendFolder <name>` also sends a folder of `-SourceFolder` and checks its tree.) |
+| Fast loop, Core-only change (CLI on both ends) | `Invoke-HeadlessTransfer.ps1 -Direction <d> -Transport auto\|lan\|webrtc -Source <path> -OutDir <dir>` |
 | Logs and screenshots | `Get-EdzioLogs.ps1 -OutDir <dir> -Since <time>`, `Get-Screenshots.ps1 -OutDir <dir>` |
 
 With `-Redact`, the smoke, round-trip and headless scripts mask public IP addresses in all text files under `-OutDir` (`*.txt`, `*.log`, `*.json`, `*.md`, `*.csv`, `*.xml`). They do not mask images: look at the screenshots before you share them.
@@ -91,7 +92,7 @@ With `-Redact`, the smoke, round-trip and headless scripts mask public IP addres
 
 Every scenario folder has a `result.json`. A passing scenario shows four things:
 - `ok` is true and `problems` is empty.
-- The file hashes match.
+- The file hashes match. With `-SendFolder`, all source folders, empty folders included, are in the received tree.
 - Both run logs show the channel type: `TcpTransferChannel` for LAN, `MultiWebRtcChannel` for WebRTC.
 - The CLI printed a `DONE` line.
 
@@ -100,7 +101,6 @@ Every scenario folder has a `result.json`. A passing scenario shows four things:
 ### Limits and recovery
 
 - The guest has a Polish UI. The harness never matches English window names.
-- The UI Send path sends flat folders only. Use `Invoke-HeadlessTransfer.ps1` for nested folders.
 - A WebRTC run switches the VM NIC to NAT. If a run dies before it restores the NIC, run `Set-VmNetworkMode.ps1 -Mode Bridged`.
 - A LAN run can fail with CLI exit code 5 on a host with several NICs. This is a known problem.
 
