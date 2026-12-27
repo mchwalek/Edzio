@@ -77,6 +77,150 @@ public class TransferChannelNegotiatorTests
         (await receiver.ReceiveAsync(cts.Token)).Should().Equal(payload);
     }
 
+    [Fact(Timeout = 60000)]
+    public async Task SenderWebRtcOnly_OnSameHost_UsesMultiWebRtcChannel()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration(); // host candidates only — loopback ICE
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+
+        // LAN-direct would succeed here (see BothSides_OnSameHost_EstablishLanDirectChannel),
+        // but the sender disables it, so both sides must use WebRTC.
+        // Receiver first: a WebRTC-only sender sends its offer at once, and the
+        // synchronous fakes drop an offer that arrives before the receiver subscribes.
+        var receiverTask = TransferChannelNegotiator.ConnectAsReceiverAsync(
+            config, paired.Answerer, ct: cts.Token);
+        await Task.Delay(100, cts.Token);
+        var senderTask = TransferChannelNegotiator.ConnectAsSenderAsync(
+            config, paired.Offerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+
+        // The first advertisement reached the sender before it started. Deliver it again
+        // now: a default sender would take it and connect over LAN-direct.
+        // The receiver sends the advertisement before it starts WebRTC, so it is the first entry.
+        var advertisement = paired.Answerer.SentIceCandidates[0];
+        LanDirect.TryParseAdvertisement(advertisement).Should().NotBeNull();
+        paired.Offerer.SimulateIceCandidateReceived(advertisement);
+
+        await using var sender = await senderTask;
+        await using var receiver = await receiverTask;
+
+        sender.Should().BeOfType<MultiWebRtcChannel>();
+        receiver.Should().BeOfType<MultiWebRtcChannel>();
+
+        var payload = new byte[10_000];
+        new Random(3).NextBytes(payload);
+        await sender.SendAsync(payload, cts.Token);
+        (await receiver.ReceiveAsync(cts.Token)).Should().Equal(payload);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task SenderWebRtcOnly_ReceiverStartsLate_StillConnects()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration(); // host candidates only — loopback ICE
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+
+        // The sender starts first, as in production: it negotiates right after JoinAsSender,
+        // and the receiver starts only after PeerJoined. The fakes drop events that have
+        // no subscriber, like a real SignalR client, so an offer sent before the receiver
+        // starts is lost. The sender must wait for the receiver's advertisement first.
+        var senderTask = TransferChannelNegotiator.ConnectAsSenderAsync(
+            config, paired.Offerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+        await Task.Delay(500, cts.Token);
+        var receiverTask = TransferChannelNegotiator.ConnectAsReceiverAsync(
+            config, paired.Answerer, ct: cts.Token);
+
+        await using var sender = await senderTask;
+        await using var receiver = await receiverTask;
+
+        sender.Should().BeOfType<MultiWebRtcChannel>();
+        receiver.Should().BeOfType<MultiWebRtcChannel>();
+
+        var payload = new byte[10_000];
+        new Random(3).NextBytes(payload);
+        await sender.SendAsync(payload, cts.Token);
+        (await receiver.ReceiveAsync(cts.Token)).Should().Equal(payload);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task BothWebRtcOnly_NoAdvertisement_SenderOffersAfterWait()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration(); // host candidates only — loopback ICE
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+
+        // A WebRTC-only receiver sends no advertisement. The sender must offer
+        // when the readiness wait ends.
+        var receiverTask = TransferChannelNegotiator.ConnectAsReceiverAsync(
+            config, paired.Answerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+        await Task.Delay(100, cts.Token);
+        var senderTask = TransferChannelNegotiator.ConnectAsSenderAsync(
+            config, paired.Offerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+
+        await using var sender = await senderTask;
+        await using var receiver = await receiverTask;
+
+        sender.Should().BeOfType<MultiWebRtcChannel>();
+        receiver.Should().BeOfType<MultiWebRtcChannel>();
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task ReceiverWebRtcOnly_SendsNoLanAdvertisement()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration(); // host candidates only — loopback ICE
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+
+        var senderTask = TransferChannelNegotiator.ConnectAsSenderAsync(
+            config, paired.Offerer, ct: cts.Token);
+        await Task.Delay(100, cts.Token);
+        var receiverTask = TransferChannelNegotiator.ConnectAsReceiverAsync(
+            config, paired.Answerer, logger: null, paths: TransferPathOptions.WebRtcOnly, ct: cts.Token);
+
+        await using var sender = await senderTask;
+        await using var receiver = await receiverTask;
+
+        // ToArray: late ICE candidates can still arrive on other threads; do not enumerate the live list.
+        paired.Answerer.SentIceCandidates.ToArray()
+            .Where(json => LanDirect.TryParseAdvertisement(json) is not null)
+            .Should().BeEmpty("the receiver must not advertise a LAN endpoint when LAN-direct is disabled");
+        sender.Should().BeOfType<MultiWebRtcChannel>();
+        receiver.Should().BeOfType<MultiWebRtcChannel>();
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task SenderLanOnly_LanUnavailable_ThrowsTransferException()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        // No receiver runs, so no LAN endpoint advertisement arrives.
+        var act = () => TransferChannelNegotiator.ConnectAsSenderAsync(
+            config, paired.Offerer, logger: null, paths: TransferPathOptions.LanDirectOnly, ct: cts.Token);
+
+        await act.Should().ThrowAsync<TransferException>();
+        stopwatch.Elapsed.Should().BeLessThan(TransferChannelNegotiator.AdvertisementWait + TimeSpan.FromSeconds(5));
+        paired.Offerer.SentOffers.Should().BeEmpty("the sender must not offer WebRTC when WebRTC is disabled");
+    }
+
+    [Fact(Timeout = 10000)]
+    public async Task BothLegsDisabled_Throws()
+    {
+        var paired = new PairedFakeSignaling();
+        var config = new RTCConfiguration();
+        var none = new TransferPathOptions(AllowLanDirect: false, AllowWebRtc: false);
+
+        var send = () => TransferChannelNegotiator.ConnectAsSenderAsync(config, paired.Offerer, logger: null, paths: none);
+        var receive = () => TransferChannelNegotiator.ConnectAsReceiverAsync(config, paired.Answerer, logger: null, paths: none);
+
+        await send.Should().ThrowAsync<ArgumentException>();
+        await receive.Should().ThrowAsync<ArgumentException>();
+        paired.Offerer.SentOffers.Should().BeEmpty();
+        paired.Answerer.SentIceCandidates.Should().BeEmpty();
+    }
+
     // Regression for #32: a LAN leg that ends without an authenticated channel
     // (here: it faults, as the receiver's accept did in the VM round trip) must
     // not win the race. The receiver has to stay on the WebRTC leg.
@@ -158,6 +302,7 @@ public class TransferChannelNegotiatorTests
         public Task FlushAsync(CancellationToken ct = default) => Task.CompletedTask;
         public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }
     }
+
     [Fact(Timeout = 30000)]
     public async Task SctpBurstPeriodPatch_AppliesOnConnectedPeerConnection()
     {

@@ -18,6 +18,7 @@ Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platf
 | `ITransferChannel` | `Core/Transfer/` | Abstraction over P2P transport. Implementations: `WebRtcChannel`, `MultiWebRtcChannel`, `TcpTransferChannel` (LAN). |
 | `TransferChannelNegotiator` | `Core/Transfer/` | Sender: waits up to 2.5 s for the receiver's LAN advertisement, tries `LanDirect.TryConnectAsync` (2 s), falls back to `MultiWebRtcChannel`. Receiver: listens on LAN and answers WebRTC at the same time, keeps the first that connects. |
 | `LanDirect` / `LanDirectListener` | `Core/Lan/` | TLS over TCP. Ephemeral self-signed certificate pinned by SHA-256, one-time token, 4-byte length-prefixed frames (`TcpTransferChannel`). |
+| `TransferPathOptions` | `Core/Transfer/` | Record with `AllowLanDirect` and `AllowWebRtc`. Presets: `Default` (both, the app), `LanDirectOnly`, `WebRtcOnly`. A `TransferChannelNegotiator` overload takes it. `tools/Edzio.TransferCli` sets it from `--transport`. The desktop app always uses `Default`. |
 | `TransferSession` | `Core/Transfer/` | Static class. `SendAsync` + `ReceiveAsync` implement the full wire protocol. |
 | `ChunkEngine` | `Core/Transfer/` | Splits files into 256 KB chunks (262,135-byte payload plus a 9-byte header = 262,144 bytes), computes SHA-256, writes/assembles on receive. |
 | `TransferManifestBuilder` | `Core/Transfer/` | Builds `TransferManifest` from a list of file/folder paths. |
@@ -50,6 +51,16 @@ Every `ITransferChannel` message starts with a 1-byte type prefix:
 | `0x09` | FlushAck | 4-byte LE lane index — receiver's echo of a `FlushMarker`, `MultiWebRtcChannel` only |
 | `0x0A` | Offer | UTF-8 JSON `TransferOffer` (sender name + file list) — instant LAN send, sent before any manifest |
 | `0x0B` | OfferResponse | 1 byte: 1 = accept, 0 = decline |
+
+## Project Layout Outside `src/`
+
+| Path | Purpose |
+| ---- | ------- |
+| `tools/Edzio.TransferCli/` | Headless `receive` and `send` console tool for the VM harness. Not shipped. It uses Core and `TransferPathOptions`. Exit codes are in `ExitCodes.cs`. |
+| `tests/Edzio.TransferCli.Tests/` | Unit tests for the CLI parser and options. |
+| `scripts/vm-harness/` | PowerShell scripts that run real transfers and the UI smoke suite on the host and the VirtualBox VM `Win10`. See its `README.md` and the `testing-edzio` skill. |
+
+A PR that changes `src/Edzio.Desktop/` or user-visible Core behavior must run `scripts/vm-harness/Invoke-UiSmoke.ps1` and report the result in the PR. Desktop controls that the harness uses have `AutomationId` values. Keep them when you change a page.
 
 ## Adding a Feature to Core
 

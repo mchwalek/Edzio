@@ -24,9 +24,9 @@
                                         IsVisible="{Binding IsReconnecting}"
                                         IsRunning="{Binding IsReconnecting}"
                                         Color="White" WidthRequest="16" HeightRequest="16" />
-                    <Label Grid.Column="1" Text="{Binding Message}"
+                    <Label Grid.Column="1" AutomationId="ConnectionStatusMessage" Text="{Binding Message}"
                            TextColor="White" VerticalOptions="Center" />
-                    <Button Grid.Column="2" Text="Try again"
+                    <Button Grid.Column="2" AutomationId="ConnectionTryAgainButton" Text="Try again"
                             IsVisible="{Binding IsFailed}"
                             Command="{Binding TryAgainCommand}"
                             BackgroundColor="Transparent" TextColor="White"

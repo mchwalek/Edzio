@@ -133,7 +133,23 @@ Record the log file paths in the **Log / Artifact Locations** section of the PRO
 
 ## Testing with a VM
 
-Nearby Devices uses mDNS, which reaches only peers on the same local network. A VirtualBox VM in NAT mode (`10.0.2.x`) never appears there. Use Bridged or Host-Only networking for the VM. A pairing-code send from a NAT'd VM still works: LAN-direct times out after 2 s (`[LanDirect] No address connected`) and the negotiator falls back to WebRTC.
+Nearby Devices uses mDNS, which reaches only peers on the same local network. A VirtualBox VM in NAT mode (`10.0.2.x`) never appears there. Use Bridged or Host-Only networking for the VM. A NAT'd VM can still reach the host's LAN address, so a sender in the VM can still use LAN-direct. No log shows a fallback to WebRTC from a NAT'd VM sender. When the host sends to a NAT'd VM, LAN-direct to `10.0.2.15` times out after 2 s (`[LanDirect] No address connected`) and the negotiator uses WebRTC. To force WebRTC, use `--transport webrtc` in the transfer CLI.
+
+### Reproduce a bug on the VM harness
+
+`scripts/vm-harness/` runs real transfers between the host and the VM (see `scripts/vm-harness/README.md`). The scripts need `$env:VM_PASS` from the OpenChamber secret runner. Never print it.
+
+1. Run `Publish-Harness.ps1` so both machines have the current build.
+2. Reproduce with `Invoke-TransferTest.ps1 -Transport Lan|WebRtc -Direction HostToVm|VmToHost -SourceFolder <dir> -FileNames <names> -OutDir <dir>`. The receiver is the desktop app. The sender is the CLI, or the Send page with `-UiSender`. For a bug in nested folders or in Core only, use `Invoke-HeadlessTransfer.ps1`.
+3. Collect the logs of both machines with `Get-EdzioLogs.ps1 -OutDir <dir> -Since '<time>'`. `-Since` cuts `host-run.log` and `vm-run.log` at the start of the run. The scenario scripts do this for you. Use `-Redact` before you share the logs.
+4. Run `Get-Screenshots.ps1 -OutDir <dir>` for the state of both screens.
+5. To force WebRTC, run `Set-VmNetworkMode.ps1 -Mode Nat` first. `Invoke-TransferTest.ps1` does not switch the NIC. With `-Transport WebRtc -Direction VmToHost`, it sends with `--transport webrtc`. With `-Transport WebRtc -Direction HostToVm`, it sends with `--transport auto` and relies on the NAT NIC: LAN-direct to `10.0.2.15` times out and the negotiator uses WebRTC. For a forced choice in either direction, use `Invoke-HeadlessTransfer.ps1 -Transport webrtc`. Afterward run `Set-VmNetworkMode.ps1 -Mode Bridged`.
+
+The UI smoke suite (`Invoke-UiSmoke.ps1`, or `Test-HostUia.ps1 -ExePath <full path of Edzio.Desktop.exe>` for the host alone) drives the real interface on the host and in the VM. `-ExePath` is mandatory, and the script stops the app at that path. Use `%LOCALAPPDATA%\EdzioHarness\app\Edzio.Desktop.exe`. The suite covers Home, Send, Receive and Settings, uses the real file picker, and runs one transfer from the UI. The suite requires every check. The headless CLI does not replace it. If the picker step is not reliable, fix the script. Never skip the check.
+
+If the app exits after the picker closes, this is bug #28 (https://github.com/mchwalek/Edzio/issues/28). Do not fix it in unrelated work. Keep the evidence folder that the script prints. Report the occurrence to the owner. Do not open an issue.
+
+Known problems: the guest has a Polish UI, so the harness never matches English window names. A LAN run can fail with CLI exit code 5 on a host with several NICs.
 
 ## Step 1–4 — Run systematic-debugging
 

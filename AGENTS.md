@@ -41,7 +41,8 @@ Edzio/
 │   │   ├── Transfer/                # ChunkEngine, TransferSession, ITransferChannel,
 │   │   │                            # TransferMessageType, TransferProgress, TransferException,
 │   │   │                            # TransferChannelNegotiator (LAN-direct first, WebRTC fallback),
-│   │   │                            # InstantReceiveService, InstantSendHandshake, TransferOffer
+│   │   │                            # InstantReceiveService, InstantSendHandshake, TransferOffer,
+│   │   │                            # TransferPathOptions (selects LAN-direct, WebRTC or both)
 │   │   ├── Persistence/             # TransferDbContext, TransferRepository, EF entities
 │   │   ├── Signaling/               # ISignalingClient, SignalingClient, SignalingMessages,
 │   │   │                            # SignalingConnectionManager (retries every 10 s),
@@ -65,11 +66,15 @@ Edzio/
 │       └── Converters/              # InverseBoolConverter
 ├── tests/
 │   ├── Edzio.Core.Tests/            # Core unit tests (mirrors src/Edzio.Core layout)
-│   └── Edzio.SignalingServer.Tests/ # Server unit tests
+│   ├── Edzio.SignalingServer.Tests/ # Server unit tests
+│   └── Edzio.TransferCli.Tests/     # CLI parser and option tests
+├── tools/
+│   └── Edzio.TransferCli/           # Headless transfer CLI (receive/send) for the VM harness. Not shipped.
 ├── benchmarks/
 │   └── Edzio.Benchmarks/            # BenchmarkDotNet: MultiWebRtcChannel throughput, 1/2/4/8 lanes
 ├── infra/                           # main.bicep, container-apps.bicep, setup-oidc.ps1
 ├── scripts/                         # publish-desktop.ps1 (build, test, publish)
+│   └── vm-harness/                  # Real transfers and UI smoke tests on the host and the VirtualBox VM `Win10`. See its README.md.
 └── .github/workflows/               # deploy-signaling-server.yml
 ```
 
@@ -87,6 +92,15 @@ dotnet test Edzio.slnx
 
 # Run only Core tests
 dotnet test tests/Edzio.Core.Tests/Edzio.Core.Tests.csproj
+
+# VM harness (needs $env:VM_PASS from the OpenChamber secret runner; see scripts/vm-harness/README.md)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/Publish-Harness.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/Invoke-UiSmoke.ps1 -OutDir C:\run\smoke
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/Invoke-RoundTrip.ps1 -OutDir C:\run\roundtrip
+
+# Headless CLI (receiver first, then sender with the printed code)
+dotnet run --project tools/Edzio.TransferCli -- receive --out C:\recv --transport lan
+dotnet run --project tools/Edzio.TransferCli -- send C:\files\a.bin --code <CODE> --transport lan
 
 # Run the MultiWebRtcChannel throughput benchmarks
 dotnet run -c Release --project benchmarks/Edzio.Benchmarks -- --filter "*"
@@ -169,7 +183,8 @@ Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)
 Before committing, verify:
 
 1. `dotnet build Edzio.slnx` — 0 errors
-2. `dotnet test Edzio.slnx` — all tests pass. Last verified run: Core 136 total, 132 passed, 4 skipped. Server 54 total, 54 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source.
+2. `dotnet test Edzio.slnx` - all tests pass. Last verified run: Core 152 total, 148 passed, 4 skipped. CLI 32 total, 32 passed. Server 54 total, 54 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source. `BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake that fails about 10% of runs. Rerun it alone before you doubt your edit.
+3. If the edit touches `src/Edzio.Desktop/` or user-visible Core behavior, run `scripts/vm-harness/Invoke-UiSmoke.ps1` and put the `UI SMOKE: PASS` or `FAIL` line and the failed checks in the PR. See the **testing-edzio** skill.
 
 **Do NOT commit:**
 - `docs/superpowers/` except `docs/superpowers/specs/` (plans stay local)

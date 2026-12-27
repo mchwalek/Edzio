@@ -11,7 +11,7 @@
             <Label Text="Receive Files" FontSize="24" FontAttributes="Bold" HorizontalOptions="Center" />
 
             <!-- Waiting for the signaling connection -->
-            <VerticalStackLayout IsVisible="{Binding IsConnectingToServer}" Spacing="8">
+            <VerticalStackLayout AutomationId="ReceiveConnectingIndicator" IsVisible="{Binding IsConnectingToServer}" Spacing="8">
                 <Label Text="– – – – – –" FontSize="52" FontAttributes="Bold"
                        HorizontalOptions="Center" TextColor="#CCCCCC" CharacterSpacing="6" />
                 <HorizontalStackLayout HorizontalOptions="Center" Spacing="6">
@@ -23,30 +23,30 @@
             <!-- Pairing code display -->
             <VerticalStackLayout IsVisible="{Binding ShowCode}" Spacing="8">
                 <Label Text="Share this code with the sender:" HorizontalOptions="Center" />
-                <Label Text="{Binding PairingCode}"
+                <Label AutomationId="ReceivePairingCodeLabel" Text="{Binding PairingCode}"
                        FontSize="52" FontAttributes="Bold"
                        HorizontalOptions="Center" TextColor="#0078D4"
                        CharacterSpacing="6" />
-                <Label Text="{Binding StatusMessage}" TextColor="#666" HorizontalOptions="Center" />
+                <Label AutomationId="ReceiveCodeStatusLabel" Text="{Binding StatusMessage}" TextColor="#666" HorizontalOptions="Center" />
             </VerticalStackLayout>
 
             <!-- Progress display -->
             <VerticalStackLayout IsVisible="{Binding ShowProgress}" Spacing="8">
-                <Label Text="{Binding StatusMessage}" />
+                <Label AutomationId="ReceiveProgressStatusLabel" Text="{Binding StatusMessage}" />
                 <controls:TransferProgressView />
             </VerticalStackLayout>
 
             <!-- Complete display -->
             <VerticalStackLayout IsVisible="{Binding IsComplete}" Spacing="12">
-                <Label Text="Transfer Complete!" FontSize="22"
+                <Label AutomationId="ReceiveCompleteLabel" Text="Transfer Complete!" FontSize="22"
                        HorizontalOptions="Center" TextColor="#107C10" FontAttributes="Bold" />
-                <Label Text="{Binding StatusMessage}" HorizontalOptions="Center" />
-                <Button Text="Open Downloads Folder" Clicked="OnOpenFolderClicked"
+                <Label AutomationId="ReceiveCompleteStatusLabel" Text="{Binding StatusMessage}" HorizontalOptions="Center" />
+                <Button AutomationId="ReceiveOpenFolderButton" Text="Open Downloads Folder" Clicked="OnOpenFolderClicked"
                         BackgroundColor="#0078D4" TextColor="White" CornerRadius="8" />
             </VerticalStackLayout>
 
             <!-- Initial status (before code, progress, or completion appears) -->
-            <Label Text="{Binding StatusMessage}"
+            <Label AutomationId="ReceiveInitialStatusLabel" Text="{Binding StatusMessage}"
                    IsVisible="{Binding ShowInitialStatus}"
                    HorizontalOptions="Center" TextColor="#666" />
         </VerticalStackLayout>
