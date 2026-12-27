@@ -46,16 +46,35 @@ public static class ChunkEngine
         return new FileEntry(relativePath, sizeBytes, chunks);
     }
 
-    public static async IAsyncEnumerable<(int FileIndex, int ChunkIndex, byte[] Data)> ReadChunksAsync(
+    public static IAsyncEnumerable<(int FileIndex, int ChunkIndex, byte[] Data)> ReadChunksAsync(
         string rootPath, TransferManifest manifest, HashSet<(int FileIndex, int ChunkIndex)> skipChunks,
+        CancellationToken ct = default)
+        => ReadChunksAsync(
+            new TransferSource(manifest, manifest.Files
+                .Select(f => Path.Combine(rootPath, f.RelativePath.Replace('/', Path.DirectorySeparatorChar)))
+                .ToList()),
+            skipChunks, ct);
+
+    /// <summary>
+    /// Reads the chunks of each file in <paramref name="source"/> from its local path, in manifest order.
+    /// </summary>
+    /// <param name="source">The manifest and the local path of each file.</param>
+    /// <param name="skipChunks">Chunks that the receiver already has. They are read but not returned.</param>
+    /// <param name="ct">Cancels the read.</param>
+    /// <returns>The file index, the chunk index and the bytes of each chunk to send.</returns>
+    public static async IAsyncEnumerable<(int FileIndex, int ChunkIndex, byte[] Data)> ReadChunksAsync(
+        TransferSource source, HashSet<(int FileIndex, int ChunkIndex)> skipChunks,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        var manifest = source.Manifest;
+        if (source.SourceFiles.Count != manifest.Files.Count)
+            throw new ArgumentException("SourceFiles must have one path for each manifest file.", nameof(source));
+
         for (int fi = 0; fi < manifest.Files.Count; fi++)
         {
             var file = manifest.Files[fi];
-            var filePath = Path.Combine(rootPath, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
 
-            await using var fs = File.OpenRead(filePath);
+            await using var fs = File.OpenRead(source.SourceFiles[fi]);
             var buffer = new byte[ChunkSize];
 
             for (int ci = 0; ci < file.Chunks.Count; ci++)
@@ -76,9 +95,9 @@ public static class ChunkEngine
     /// Returns the absolute path of the final assembled file for
     /// <paramref name="fileIndex"/> under <paramref name="outputRoot"/>.
     /// </summary>
+    /// <exception cref="TransferException">The path is not in <paramref name="outputRoot"/>.</exception>
     public static string GetFinalFilePath(string outputRoot, TransferManifest manifest, int fileIndex)
-        => Path.Combine(outputRoot,
-            manifest.Files[fileIndex].RelativePath.Replace('/', Path.DirectorySeparatorChar));
+        => ManifestPathValidator.ResolveUnderRoot(outputRoot, manifest.Files[fileIndex].RelativePath);
 
     /// <summary>
     /// Opens (or creates) the in-progress <c>.part</c> file for

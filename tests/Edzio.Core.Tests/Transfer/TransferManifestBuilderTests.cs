@@ -39,4 +39,119 @@ public class TransferManifestBuilderTests : IDisposable
         manifest.Files.Select(f => f.RelativePath).Should().Contain(p => p.Contains("child.txt"));
         manifest.Files.All(f => !f.RelativePath.Contains("\\")).Should().BeTrue();
     }
+
+    private string MakeNestedTree(string parent, string name)
+    {
+        var root = Path.Combine(parent, name);
+        Directory.CreateDirectory(Path.Combine(root, "sub", "deeper"));
+        Directory.CreateDirectory(Path.Combine(root, "empty"));
+        Directory.CreateDirectory(Path.Combine(root, "sub", "empty-too"));
+        File.WriteAllText(Path.Combine(root, "top.txt"), "t");
+        File.WriteAllText(Path.Combine(root, "sub", "mid.txt"), "m");
+        File.WriteAllText(Path.Combine(root, "sub", "deeper", "low.txt"), "l");
+        return root;
+    }
+
+    [Fact]
+    public async Task BuildAsync_NestedFolder_UsesPathsUnderTheFolderName()
+    {
+        var folder = MakeNestedTree(_tempDir, "Photos");
+
+        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { folder });
+
+        manifest.Files.Select(f => f.RelativePath).Should().BeEquivalentTo(
+            "Photos/top.txt", "Photos/sub/mid.txt", "Photos/sub/deeper/low.txt");
+    }
+
+    [Fact]
+    public async Task BuildAsync_NestedFolder_ListsEveryFolderIncludingEmptyOnes()
+    {
+        var folder = MakeNestedTree(_tempDir, "Photos");
+
+        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { folder });
+
+        manifest.Directories.Should().BeEquivalentTo(
+            "Photos", "Photos/empty", "Photos/sub", "Photos/sub/deeper", "Photos/sub/empty-too");
+    }
+
+    [Fact]
+    public async Task BuildAsync_EmptyFolder_ListsTheFolderAndNoFiles()
+    {
+        var folder = Path.Combine(_tempDir, "Nothing");
+        Directory.CreateDirectory(folder);
+
+        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { folder });
+
+        manifest.Files.Should().BeEmpty();
+        manifest.Directories.Should().Equal("Nothing");
+    }
+
+    [Fact]
+    public async Task BuildAsync_FilesOnly_HasNoDirectories()
+    {
+        var file = Path.Combine(_tempDir, "a.txt");
+        await File.WriteAllTextAsync(file, "a");
+
+        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { file });
+
+        manifest.Directories.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task BuildSourceAsync_ItemsFromDifferentParents_MapEachFileToItsSourcePath()
+    {
+        var left = Path.Combine(_tempDir, "left");
+        var right = Path.Combine(_tempDir, "right", "deep");
+        Directory.CreateDirectory(left);
+        var file = Path.Combine(left, "a.txt");
+        await File.WriteAllTextAsync(file, "a");
+        var folder = MakeNestedTree(right, "Photos");
+
+        var source = await TransferManifestBuilder.BuildSourceAsync("s", new[] { file, folder });
+
+        source.SourceFiles.Should().HaveCount(source.Manifest.Files.Count);
+        for (int i = 0; i < source.Manifest.Files.Count; i++)
+        {
+            var expectedParent = source.Manifest.Files[i].RelativePath == "a.txt" ? left : right;
+            var expected = Path.Combine(expectedParent,
+                source.Manifest.Files[i].RelativePath.Replace('/', Path.DirectorySeparatorChar));
+            source.SourceFiles[i].Should().Be(expected);
+        }
+    }
+
+    [Fact]
+    public async Task BuildSourceAsync_TwoFoldersWithTheSameName_Throws()
+    {
+        var first = MakeNestedTree(Path.Combine(_tempDir, "one"), "Photos");
+        var second = MakeNestedTree(Path.Combine(_tempDir, "two"), "photos");
+
+        var act = () => TransferManifestBuilder.BuildSourceAsync("s", new[] { first, second });
+
+        await act.Should().ThrowAsync<TransferException>().WithMessage("*Photos*");
+    }
+
+    [Fact]
+    public async Task BuildSourceAsync_FileAndFolderWithTheSameName_Throws()
+    {
+        var folder = MakeNestedTree(Path.Combine(_tempDir, "one"), "Photos");
+        var otherParent = Path.Combine(_tempDir, "two");
+        Directory.CreateDirectory(otherParent);
+        var file = Path.Combine(otherParent, "Photos");
+        await File.WriteAllTextAsync(file, "x");
+
+        var act = () => TransferManifestBuilder.BuildSourceAsync("s", new[] { folder, file });
+
+        await act.Should().ThrowAsync<TransferException>().WithMessage("*Photos*");
+    }
+
+    [Fact]
+    public async Task BuildSourceAsync_SamePathTwice_Throws()
+    {
+        var file = Path.Combine(_tempDir, "a.txt");
+        await File.WriteAllTextAsync(file, "a");
+
+        var act = () => TransferManifestBuilder.BuildSourceAsync("s", new[] { file, file });
+
+        await act.Should().ThrowAsync<TransferException>();
+    }
 }

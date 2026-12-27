@@ -179,14 +179,43 @@ public static class TransferSession
 
     // ── SendAsync ───────────────────────────────────────────────────────
 
-    public static async Task SendAsync(
+    /// <summary>
+    /// Sends <paramref name="manifest"/>. Each file is read from <paramref name="sourceRoot"/>
+    /// combined with its relative path. Use the <see cref="TransferSource"/> overload when the
+    /// items come from different parent folders.
+    /// </summary>
+    public static Task SendAsync(
         string sourceRoot,
         TransferManifest manifest,
         ITransferChannel channel,
         TransferRepository repository,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default)
+        => SendAsync(
+            new TransferSource(manifest, manifest.Files
+                .Select(f => Path.Combine(sourceRoot, f.RelativePath.Replace('/', Path.DirectorySeparatorChar)))
+                .ToList()),
+            channel, repository, progress, ct);
+
+    /// <summary>
+    /// Sends the manifest of <paramref name="source"/>, then the chunks that the receiver does not
+    /// have yet, then Done. Each file is read from its path in <see cref="TransferSource.SourceFiles"/>.
+    /// </summary>
+    /// <param name="source">The manifest and the local path of each file.</param>
+    /// <param name="channel">The open or opening channel to the receiver.</param>
+    /// <param name="repository">Stores the send session.</param>
+    /// <param name="progress">Gets a report after each chunk. Can be null.</param>
+    /// <param name="ct">Cancels the send.</param>
+    /// <exception cref="TransferException">The receiver refused the manifest, or the protocol failed.</exception>
+    public static async Task SendAsync(
+        TransferSource source,
+        ITransferChannel channel,
+        TransferRepository repository,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
     {
+        var manifest = source.Manifest;
+
         // 1. Wait until the data channel is open
         await channel.WaitForOpenAsync(ct);
 
@@ -219,7 +248,7 @@ public static class TransferSession
         long bytesSent = 0;
 
         await foreach (var (fileIndex, chunkIndex, data) in
-            ChunkEngine.ReadChunksAsync(sourceRoot, manifest, skipChunks, ct))
+            ChunkEngine.ReadChunksAsync(source, skipChunks, ct))
         {
             var chunkMsg = BuildChunkMessage(fileIndex, chunkIndex, data);
             await channel.SendAsync(chunkMsg, ct);
@@ -268,6 +297,22 @@ public static class TransferSession
         TransferManifest manifest = JsonSerializer.Deserialize<TransferManifest>(manifestJsonBytes)
             ?? throw new TransferException("Failed to deserialize TransferManifest.");
 
+        // 2b. Refuse unsafe paths before the disk or the database changes. The Error
+        // message makes the sender stop instead of streaming chunks.
+        try
+        {
+            ManifestPathValidator.Validate(manifest);
+        }
+        catch (TransferException ex)
+        {
+            var error = System.Text.Encoding.UTF8.GetBytes(ex.Message);
+            var errorMsg = new byte[1 + error.Length];
+            errorMsg[0] = (byte)TransferMessageType.Error;
+            error.CopyTo(errorMsg, 1);
+            await channel.SendAsync(errorMsg, ct);
+            throw;
+        }
+
         // 3. Load already-received chunks from the repository
         IReadOnlyList<(int FileIndex, int ChunkIndex)> existingChunks =
             await repository.GetReceivedChunksAsync(manifest.SessionId);
@@ -306,6 +351,10 @@ public static class TransferSession
         // file (an empty source file) never gets a Chunk message, so a lazy-open
         // keyed off the Chunk branch would leave it with no .part file at all,
         // and FinalizeFile's unconditional File.Move would throw FileNotFoundException.
+        // Create every sent folder, so that empty folders arrive too.
+        foreach (var directory in manifest.Directories ?? Array.Empty<string>())
+            Directory.CreateDirectory(ManifestPathValidator.ResolveUnderRoot(outputRoot, directory));
+
         var partStreams = new Dictionary<int, FileStream>();
         for (int fi = 0; fi < manifest.Files.Count; fi++)
             partStreams[fi] = ChunkEngine.OpenPartStream(outputRoot, manifest, fi);
