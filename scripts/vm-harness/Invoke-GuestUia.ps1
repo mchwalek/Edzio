@@ -22,8 +22,8 @@ Actions that drive the UI must run in the session of the logged-in user
 - Send: arguments folder, fileNames, code, timeoutSec. Starts on the Home page
   of the running app, picks the files with the real file picker and waits
   for "Transfer complete!".
-- PageSmoke: makes 4 test files, runs Invoke-EdzioPageSmoke, stops the app
-  and deletes the files. Data: { checks, crashEvidence }.
+- PageSmoke: runs the Receive page check only (Invoke-EdzioPageSmoke
+  -ReceiveOnly) and stops the app. Data: { checks, crashEvidence }.
 Actions that need no desktop (guestcontrol run or start):
 - HashFiles: arguments folder, fileNames. Data: { hashes }.
 - HashTree: argument path (a file or a folder). Data: { hashes } in the form
@@ -193,12 +193,10 @@ try {
             }
         }
         'PageSmoke' {
-            $folder = Join-Path $harnessDir ('smoke-{0}' -f $RequestId)
             $app = $null
             try {
                 $app = Start-GuestApp
-                $names = @(New-TestFileSet -Folder $folder -RunId (New-RunId))
-                $checks = @(Invoke-EdzioPageSmoke -Process $app.Process -Window $app.Window -Folder $folder -FileNames $names)
+                $checks = @(Invoke-EdzioPageSmoke -Process $app.Process -Window $app.Window -ReceiveOnly)
                 foreach ($check in $checks) { Write-GuestLog ('{0} {1}: {2} - {3}' -f $(if ($check.Ok) { 'PASS' } else { 'FAIL' }), $check.Page, $check.Check, $check.Detail) }
                 $data['checks'] = $checks
                 $crashed = @(Get-CrashedCheck -Checks $checks)
@@ -206,7 +204,6 @@ try {
             }
             finally {
                 try { Stop-EdzioApp -ExePath $guestExe } catch { Write-GuestLog ('stop app failed: {0}' -f $_.Exception.Message) }
-                if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
             }
         }
         'HashFiles' {

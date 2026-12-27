@@ -31,7 +31,7 @@ Each script has comment-based help (`Get-Help`). These scripts also have a `-Wha
 `Invoke-UiSmoke.ps1` (and `Test-HostUia.ps1` for the host alone) drives the real app. It is required: every check must pass, and no switch skips one. It does three things:
 
 1. Checks Home, Send, Receive and Settings on the host.
-2. Runs the same checks in the VM. On the Send page both machines add files through the real file picker.
+2. Checks the Receive page in the VM (the pairing code shows). The VM runs no Home, Settings or Send checks. Only the host adds files through the real file picker.
 3. Starts one transfer in the UI from the host to the VM over LAN.
 
 It writes `ui-smoke-summary.json` to `-OutDir` and ends with `UI SMOKE: PASS` or `UI SMOKE: FAIL (<n> checks failed)`. Exit code 0 or 1.

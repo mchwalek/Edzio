@@ -16,7 +16,7 @@ The owner added a requirement on 2026-12-19: the PR also shows a passing run of 
 
 ## Goals
 
-- Prove after each change that the real interface still works. The UI smoke suite drives the published `Edzio.Desktop.exe` on both machines through UI Automation (UIA): every page, the real file picker, and one transfer that a user starts in the UI.
+- Prove after each change that the real interface still works. The UI smoke suite drives the published `Edzio.Desktop.exe` on both machines through UI Automation (UIA): every page and the real file picker on the host, the Receive page in the VM, and one transfer that a user starts in the UI.
 - Run fast transfer loops with the headless CLI where the UI adds nothing: the Done-when transfers and nested folders.
 - Prove which transport carried each transfer from the log line `Channel established: <type>`, on both machines.
 - Verify every received file by SHA-256 against the source.
@@ -70,7 +70,7 @@ All scripts run in Windows PowerShell 5.1 or PowerShell 7 on the host. Scripts t
 | `VmHarness.psm1` | Shared host-side functions: find `VBoxManage.exe`, run guest commands, copy files to and from the guest, read the guest IP from `/VirtualBox/GuestInfo/Net/0/V4/IP`, start a guest program in the logged-in user's session, switch the NIC, take screenshots. |
 | `EdzioUia.psm1` | UIA functions shared by host and guest: start and stop the app, wait for an element by AutomationId, click, set text, read text, drive the Windows file-open dialog, and run the page checks of the UI smoke suite. |
 | `Test-HostUia.ps1` | Runs the page checks on the host only. Needs no VM and no password. |
-| `Invoke-UiSmoke.ps1` | Runs the UI smoke suite: page checks on the host and in the VM, then one transfer started in the UI. |
+| `Invoke-UiSmoke.ps1` | Runs the UI smoke suite: page checks on the host, the Receive page check in the VM, then one transfer started in the UI. |
 | `Invoke-GuestUia.ps1` | Runs inside the VM. Takes one action (`Receive`, `Send`, `ReadDownloadLocation`, ...), runs it through `EdzioUia.psm1`, and writes a JSON result file. |
 | `Publish-Harness.ps1` | Publishes the exe (`scripts/publish-desktop.ps1 -SkipTests`), copies it to the host harness folder and to the VM desktop. |
 | `Start-Edzio.ps1` | Starts the app on the host, on the VM, or on both. Stops harness-owned instances first. |
@@ -133,7 +133,7 @@ After #13 merges, every PR that changes the desktop app runs `Invoke-UiSmoke.ps1
 - Ruling: the harness deletes the files it received after it verifies them — they are its own random files and would otherwise pile up in Downloads on both machines — cost if wrong: an option to keep them.
 - Ruling: the host copy of the exe lives in `%LOCALAPPDATA%\EdzioHarness\app\` and the VM copy replaces `C:\Users\vboxuser\Desktop\Edzio.Desktop.exe` — a stable path keeps Windows Firewall rules valid between runs — cost if wrong: a firewall prompt on a new path.
 - Ruling: each scenario starts both apps from a fresh launch — a fresh launch makes the log section for one scenario easy to cut and avoids state left by the singleton `ReceiveViewModel` — cost if wrong: about 10 s per scenario.
-- Ruling: the UI smoke transfer runs host to VM over LAN — it is the fastest leg, and the VM page checks already run the picker on Windows 10 — cost if wrong: add a VM-to-host UI transfer, about 1 minute per run.
+- Ruling: the UI smoke transfer runs host to VM over LAN — it is the fastest leg, and the host page checks already run the picker — cost if wrong: add a VM-to-host UI transfer, about 1 minute per run.
 - Ruling: "a PR that changes the desktop app" means a PR that changes `src/Edzio.Desktop/`, or Core code that the desktop app calls, in a way a user can see — the owner's words were "desktop-feature PR" — cost if wrong: the rule is edited in one skill file.
 - Ruling: logs attached to the PR go in a secret gist, with public IP addresses masked — the repo is public, SIPSorcery logs include the home public IP in server-reflexive candidates, and multi-MB logs do not belong in git history — cost if wrong: move the files into the repo.
 

@@ -63,8 +63,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/vm-harness/<scri
 `Invoke-UiSmoke.ps1` is the UI smoke suite. `Test-HostUia.ps1 -ExePath <full path of Edzio.Desktop.exe>` runs the same page checks on the host alone. `-ExePath` is mandatory, and the script stops the app at that path. Use the harness copy, `%LOCALAPPDATA%\EdzioHarness\app\Edzio.Desktop.exe`. The suite:
 
 - uses the real interface on the host and in the VM,
-- checks Home, Send, Receive and Settings,
-- adds files through the real file picker on both machines,
+- checks Home, Send, Receive and Settings on the host, and only Receive in the VM,
+- adds files through the real file picker on the host,
 - runs one transfer that starts in the UI, from the host to the VM over LAN.
 
 The suite requires every check. No switch skips a check. The headless CLI is for fast loops and does not replace the suite.

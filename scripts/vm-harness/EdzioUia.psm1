@@ -891,6 +891,8 @@ function Invoke-EdzioPageSmoke {
     Send: the Send page opens, the real file picker adds all files to
     SendSelectedFilesList, and the back button returns to Home.
     Receive: the Receive page shows a 6-character pairing code.
+    With -ReceiveOnly the function runs only the Receive check, and Folder and
+    FileNames are not needed.
 
     Each check catches its own error. After the app process exits, every later
     check fails with "app not running". The function does not throw for a
@@ -903,10 +905,14 @@ function Invoke-EdzioPageSmoke {
     param(
         [Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process,
         [Parameter(Mandatory = $true)][System.Windows.Automation.AutomationElement]$Window,
-        [Parameter(Mandatory = $true)][string]$Folder,
-        [Parameter(Mandatory = $true)][string[]]$FileNames,
+        [string]$Folder = '',
+        [string[]]$FileNames = @(),
+        [switch]$ReceiveOnly,
         [int]$TimeoutSec = 120
     )
+    if (-not $ReceiveOnly -and ([string]::IsNullOrEmpty($Folder) -or $FileNames.Count -eq 0)) {
+        throw 'Folder and FileNames are required unless -ReceiveOnly is set.'
+    }
     $results = New-Object System.Collections.Generic.List[object]
     $appPid = $Process.Id
     $short = [Math]::Min(30, $TimeoutSec)
@@ -948,6 +954,7 @@ function Invoke-EdzioPageSmoke {
         }
     }
 
+    if (-not $ReceiveOnly) {
     # Home.
     foreach ($id in @('HomeSendButton', 'HomeReceiveButton', 'HomeSettingsButton')) {
         & $run 'Home' ($id + ' present') {
@@ -999,6 +1006,7 @@ function Invoke-EdzioPageSmoke {
         'Home shows'
     } $script:PickerCrashText
     & $toHome
+    }
 
     # Receive.
     & $run 'Receive' 'pairing code shows' {

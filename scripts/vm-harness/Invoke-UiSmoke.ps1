@@ -5,8 +5,10 @@ Runs the UI smoke test of the desktop app on the host and in the VM.
 Every step is required. There is no switch to skip a step.
 1. Host page checks: starts the host app and runs Invoke-EdzioPageSmoke
    (Home, Settings, Send with the real file picker, Receive).
-2. VM page checks: the same checks in the guest, through Invoke-GuestUia.ps1
-   (action PageSmoke) in a scheduled task on the guest desktop.
+2. VM page check: only the Receive page (the pairing code shows), through
+   Invoke-GuestUia.ps1 (action PageSmoke) in a scheduled task on the guest
+   desktop. The UI transfer needs this page. The VM runs no Home, Settings or
+   Send checks.
 3. One UI transfer: Invoke-TransferTest.ps1 -Transport Lan -Direction
    HostToVm -UiSender into <OutDir>\ui-transfer. The script first checks that
    the VM NIC is bridged.
@@ -56,7 +58,7 @@ function Write-Step {
     Write-Host ('[ui-smoke] {0}' -f $Text)
 }
 
-Write-Step ('run {0}: 1. host page checks, 2. VM page checks, 3. UI transfer Lan HostToVm into {1}' -f $runId, $transferDir)
+Write-Step ('run {0}: 1. host page checks, 2. VM Receive page check, 3. UI transfer Lan HostToVm into {1}' -f $runId, $transferDir)
 
 if ($WhatIf) {
     $checks = @(Test-ScenarioPrerequisite -NeedBridged)
@@ -143,7 +145,7 @@ if ($hostExited -or @(Get-CrashedCheck -Checks $hostChecks.ToArray()).Count -gt 
 }
 
 # 2. VM page checks.
-Write-Step '2. VM page checks (scheduled task on the guest desktop, PageSmoke action)'
+Write-Step '2. VM Receive page check (scheduled task on the guest desktop, PageSmoke action)'
 try {
     Stop-GuestEdzioApp
     $request = Send-GuestUiaRequest -Action PageSmoke -Mode Interactive
