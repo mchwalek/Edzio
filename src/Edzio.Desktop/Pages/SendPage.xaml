@@ -17,15 +17,21 @@
         <VerticalStackLayout Padding="24" Spacing="12">
             <Label Text="Send Files" FontSize="24" FontAttributes="Bold" />
 
-            <Button AutomationId="SendPickFilesButton" Text="Pick Files" Command="{Binding PickFilesCommand}"
-                    BackgroundColor="#0078D4" TextColor="White" CornerRadius="8" />
+            <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="8">
+                <Button Grid.Column="0" AutomationId="SendPickFilesButton" Text="Pick Files" Command="{Binding PickFilesCommand}"
+                        BackgroundColor="#0078D4" TextColor="White" CornerRadius="8" />
+                <Button Grid.Column="1" AutomationId="SendPickFolderButton" Text="Pick Folder" Command="{Binding PickFolderCommand}"
+                        BackgroundColor="#0078D4" TextColor="White" CornerRadius="8" />
+                <Button Grid.Column="2" AutomationId="SendClearButton" Text="Clear" Command="{Binding ClearCommand}"
+                        CornerRadius="8" />
+            </Grid>
 
-            <CollectionView AutomationId="SendSelectedFilesList" ItemsSource="{Binding SelectedPaths}"
-                            EmptyView="No files selected yet."
+            <CollectionView AutomationId="SendSelectedFilesList" ItemsSource="{Binding SelectedItems}"
+                            EmptyView="No files or folders selected yet. Pick them or drop them here."
                             MaximumHeightRequest="150">
                 <CollectionView.ItemTemplate>
-                    <DataTemplate x:DataType="x:String">
-                        <Label Text="{Binding .}" FontSize="12" TextColor="#444"
+                    <DataTemplate x:DataType="vm:SendItem">
+                        <Label Text="{Binding DisplayText}" FontSize="12" TextColor="#444"
                                Padding="4,2" LineBreakMode="MiddleTruncation" />
                     </DataTemplate>
                 </CollectionView.ItemTemplate>

@@ -15,10 +15,10 @@ public partial class SendPage : ContentPage
     }
 
     /// <summary>
-    /// Handles files dragged from Windows Explorer onto the page. Adds
-    /// dropped files (not folders) to the current selection via
-    /// <see cref="SendViewModel.AddPaths"/>. Safely no-ops if the native
-    /// Windows drag args aren't present, and must never throw or crash the page.
+    /// Handles files and folders dragged from Windows Explorer onto the page. Adds
+    /// them to the current selection via <see cref="SendViewModel.AddPaths"/>.
+    /// Does nothing if the native Windows drag arguments are not present. It must
+    /// never throw or crash the page.
     /// </summary>
     private async void OnDrop(object? sender, DropEventArgs e)
     {
@@ -31,8 +31,10 @@ public partial class SendPage : ContentPage
                 return;
 
             var items = await windowsArgs.DataView.GetStorageItemsAsync();
-            var filePaths = items.OfType<Windows.Storage.StorageFile>().Select(f => f.Path);
-            _vm.AddPaths(filePaths);
+            var paths = items
+                .Where(i => i is Windows.Storage.StorageFile or Windows.Storage.StorageFolder)
+                .Select(i => i.Path);
+            _vm.AddPaths(paths);
         }
         catch (Exception ex)
         {
