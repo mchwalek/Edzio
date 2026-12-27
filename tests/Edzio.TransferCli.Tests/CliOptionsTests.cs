@@ -129,9 +129,20 @@ public class CliOptionsTests
     [Fact]
     public void Parse_UnknownOptionOrCommand_ReturnsError()
     {
-        CliParser.Parse(new[] { "receive", "--out", P("in"), "--bogus", "1" }).Error.Should().Contain("--bogus");
-        CliParser.Parse(new[] { "fly" }).Error.Should().Contain("fly");
-        CliParser.Parse(Array.Empty<string>()).Error.Should().NotBeNull();
+        // The library words these errors, and the text depends on the OS language. Assert only that the parse fails.
+        foreach (var args in new[]
+        {
+            new[] { "receive", "--out", P("in"), "--bogus", "1" },
+            new[] { "fly" },
+            new[] { "--bogus" },
+            Array.Empty<string>(),
+        })
+        {
+            var result = CliParser.Parse(args);
+            result.Error.Should().NotBeNullOrWhiteSpace(string.Join(' ', args));
+            result.Options.Should().BeNull();
+            result.HelpRequested.Should().BeFalse();
+        }
     }
 
     [Fact]

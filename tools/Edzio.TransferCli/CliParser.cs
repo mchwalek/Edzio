@@ -68,16 +68,11 @@ public static class CliParser
         var parsed = root.Parse(args, new ParserConfiguration { ResponseFileTokenReplacer = null });
         if (parsed.GetValue(help))
             return new CliParseResult(null, null, HelpRequested: true);
-        if (args.Count == 0)
-            return Fail("missing command (receive or send)");
-        if (args[0] is not ("receive" or "send"))
-            return Fail($"unknown command '{args[0]}' (use receive or send)");
+        // The library reports a missing or unknown command as an error, so no extra check is needed.
         if (parsed.Errors.Count > 0)
             return Fail(parsed.Errors[0].Message);
 
         var command = parsed.CommandResult.Command;
-        if (command != receive && command != send)
-            return Fail("missing command (receive or send)");
 
         var serverUrl = parsed.GetValue(server)!;
         if (string.IsNullOrWhiteSpace(serverUrl))
