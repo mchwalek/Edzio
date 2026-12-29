@@ -167,7 +167,7 @@ interface ILocalDiscovery : IAsyncDisposable {
 
 Every `ITransferChannel` message starts with a 1-byte type tag (`0x01`–`0x0B`). The message table is in the **developing-edzio** skill, "Wire Protocol". `TransferMessageType` is the canonical source.
 
-Wire compatibility with older app versions is not necessary until the end of Phase 1. You can change the wire format and the manifest shape. Do not add optional fields or old-shape tests only for compatibility.
+Wire compatibility with older app versions is not necessary until the end of Phase 1. You can modify the wire format and the manifest shape. Do not add optional fields or old-shape tests only for compatibility.
 
 ## Signaling Server Endpoints
 
