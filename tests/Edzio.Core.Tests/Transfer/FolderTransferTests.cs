@@ -128,6 +128,31 @@ public sealed class FolderTransferTests : IDisposable
     }
 
     [Fact(Timeout = 30000)]
+    public async Task TwoFoldersWithTheSameInnerTree_ArriveAsTwoTrees()
+    {
+        var src = Path.Combine(_testDir, "src");
+        foreach (var top in new[] { "one", "two" })
+        {
+            Directory.CreateDirectory(Path.Combine(src, top, "a", "b"));
+            await File.WriteAllTextAsync(Path.Combine(src, top, "a", "b", "x.txt"), top);
+        }
+        var outputRoot = Path.Combine(_testDir, "out");
+        Directory.CreateDirectory(outputRoot);
+
+        var source = await TransferManifestBuilder.BuildSourceAsync(Guid.NewGuid().ToString("N"),
+            new[] { Path.Combine(src, "one"), Path.Combine(src, "two") });
+        var (senderChannel, receiverChannel) = PipeChannel.CreatePair();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+
+        await Task.WhenAll(
+            TransferSession.SendAsync(source, senderChannel, RepositoryFactory.Create(), ct: cts.Token),
+            TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, RepositoryFactory.Create(), ct: cts.Token));
+
+        File.ReadAllText(Path.Combine(outputRoot, "one", "a", "b", "x.txt")).Should().Be("one");
+        File.ReadAllText(Path.Combine(outputRoot, "two", "a", "b", "x.txt")).Should().Be("two");
+    }
+
+    [Fact(Timeout = 30000)]
     public async Task OnlyAnEmptyFolder_ArrivesAsAnEmptyFolder()
     {
         var folder = Path.Combine(_testDir, "src", "Nothing");

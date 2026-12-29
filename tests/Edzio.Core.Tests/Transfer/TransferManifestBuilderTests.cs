@@ -158,6 +158,41 @@ public class TransferManifestBuilderTests : IDisposable
     }
 
     [Fact]
+    public async Task BuildSourceAsync_TwoFoldersWithTheSameInnerTree_KeepsBothTrees()
+    {
+        foreach (var top in new[] { "one", "two" })
+        {
+            Directory.CreateDirectory(Path.Combine(_tempDir, "src", top, "a", "b"));
+            await File.WriteAllTextAsync(Path.Combine(_tempDir, "src", top, "a", "b", "x.txt"), top);
+        }
+
+        var source = await TransferManifestBuilder.BuildSourceAsync("s", new[]
+        {
+            Path.Combine(_tempDir, "src", "one"),
+            Path.Combine(_tempDir, "src", "two"),
+        });
+
+        source.Manifest.Files.Select(f => f.RelativePath).Should().Equal("one/a/b/x.txt", "two/a/b/x.txt");
+        source.Manifest.Directories.Should().Equal("one", "one/a", "one/a/b", "two", "two/a", "two/a/b");
+    }
+
+    [Fact]
+    public async Task BuildSourceAsync_TwoFilesWithTheSameNameFromDifferentParents_Throws()
+    {
+        var first = Path.Combine(_tempDir, "left", "x.txt");
+        var second = Path.Combine(_tempDir, "right", "x.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(first)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(second)!);
+        await File.WriteAllTextAsync(first, "left");
+        await File.WriteAllTextAsync(second, "right");
+
+        var act = () => TransferManifestBuilder.BuildSourceAsync("s", new[] { first, second });
+
+        await act.Should().ThrowAsync<TransferException>().WithMessage(
+            "Two selected items have the same name \"x.txt\". Remove one of them and try again.");
+    }
+
+    [Fact]
     public async Task BuildSourceAsync_SamePathTwice_Throws()
     {
         var file = Path.Combine(_tempDir, "a.txt");
