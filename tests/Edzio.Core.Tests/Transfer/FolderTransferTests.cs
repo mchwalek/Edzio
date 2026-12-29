@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 using System.Threading.Channels;
 using Edzio.Core.Models;
 using Edzio.Core.Persistence;
@@ -64,9 +63,6 @@ file sealed class PipeChannel : ITransferChannel
                 new PipeChannel(receiverToSender.Writer, senderToReceiver.Reader));
     }
 }
-
-/// <summary>The manifest shape before the Directories member. An older receiver reads this shape.</summary>
-file sealed record OldManifest(string SessionId, long TotalBytes, IReadOnlyList<FileEntry> Files);
 
 public sealed class FolderTransferTests : IDisposable
 {
@@ -190,7 +186,7 @@ public sealed class FolderTransferTests : IDisposable
         var sourceFile = Path.Combine(_testDir, "payload.txt");
         await File.WriteAllTextAsync(sourceFile, "bad");
         var entry = await ChunkEngine.BuildFileEntryAsync(sourceFile, "payload.txt") with { RelativePath = unsafePath };
-        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), entry.SizeBytes, new[] { entry });
+        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), entry.SizeBytes, new[] { entry }, Array.Empty<string>());
         var source = new TransferSource(manifest, new[] { sourceFile });
         var outputRoot = Path.Combine(_testDir, "out", "inner");
         Directory.CreateDirectory(outputRoot);
@@ -208,31 +204,5 @@ public sealed class FolderTransferTests : IDisposable
             .Which[0].Should().Be((byte)TransferMessageType.Error);
         Directory.GetFiles(Path.Combine(_testDir, "out"), "*", SearchOption.AllDirectories).Should().BeEmpty();
         (await receiverRepo.GetSessionAsync(manifest.SessionId)).Should().BeNull();
-    }
-
-    [Fact]
-    public void ManifestJsonWithoutDirectories_ReadsAsNull()
-    {
-        const string oldJson = """{"SessionId":"s","TotalBytes":0,"Files":[]}""";
-
-        var manifest = JsonSerializer.Deserialize<TransferManifest>(oldJson)!;
-
-        manifest.Directories.Should().BeNull();
-        manifest.Files.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void ManifestJsonWithDirectories_ReadsWithTheOldShape()
-    {
-        var manifest = new TransferManifest("s", 1,
-            new[] { new FileEntry("Photos/a.jpg", 1, new[] { new ChunkInfo(0, 1, "ab") }) },
-            new[] { "Photos", "Photos/empty" });
-        var json = JsonSerializer.Serialize(manifest);
-        json.Should().Contain("\"Directories\"");
-
-        var old = JsonSerializer.Deserialize<OldManifest>(json)!;
-
-        old.SessionId.Should().Be("s");
-        old.Files.Should().ContainSingle().Which.RelativePath.Should().Be("Photos/a.jpg");
     }
 }

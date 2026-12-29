@@ -11,12 +11,12 @@ public class TransferManifestBuilderTests : IDisposable
     public void Dispose() => Directory.Delete(_tempDir, recursive: true);
 
     [Fact]
-    public async Task BuildAsync_SingleFile_ProducesManifestWithOneEntry()
+    public async Task Build_SingleFile_ProducesManifestWithOneEntry()
     {
         var file = Path.Combine(_tempDir, "a.txt");
         await File.WriteAllTextAsync(file, "hello");
 
-        var manifest = await TransferManifestBuilder.BuildAsync("ses1", new[] { file });
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync("ses1", new[] { file })).Manifest;
 
         manifest.SessionId.Should().Be("ses1");
         manifest.Files.Should().HaveCount(1);
@@ -25,14 +25,14 @@ public class TransferManifestBuilderTests : IDisposable
     }
 
     [Fact]
-    public async Task BuildAsync_Directory_IncludesAllFilesWithRelativePaths()
+    public async Task Build_Directory_IncludesAllFilesWithRelativePaths()
     {
         var sub = Path.Combine(_tempDir, "sub");
         Directory.CreateDirectory(sub);
         await File.WriteAllTextAsync(Path.Combine(_tempDir, "root.txt"), "r");
         await File.WriteAllTextAsync(Path.Combine(sub, "child.txt"), "c");
 
-        var manifest = await TransferManifestBuilder.BuildAsync("ses2", new[] { _tempDir });
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync("ses2", new[] { _tempDir })).Manifest;
 
         manifest.Files.Should().HaveCount(2);
         manifest.Files.Select(f => f.RelativePath).Should().Contain(p => p.Contains("root.txt"));
@@ -53,48 +53,48 @@ public class TransferManifestBuilderTests : IDisposable
     }
 
     [Fact]
-    public async Task BuildAsync_NestedFolder_UsesPathsUnderTheFolderName()
+    public async Task Build_NestedFolder_UsesPathsUnderTheFolderName()
     {
         var folder = MakeNestedTree(_tempDir, "Photos");
 
-        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { folder });
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync("s", new[] { folder })).Manifest;
 
         manifest.Files.Select(f => f.RelativePath).Should().BeEquivalentTo(
             "Photos/top.txt", "Photos/sub/mid.txt", "Photos/sub/deeper/low.txt");
     }
 
     [Fact]
-    public async Task BuildAsync_NestedFolder_ListsEveryFolderIncludingEmptyOnes()
+    public async Task Build_NestedFolder_ListsEveryFolderIncludingEmptyOnes()
     {
         var folder = MakeNestedTree(_tempDir, "Photos");
 
-        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { folder });
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync("s", new[] { folder })).Manifest;
 
         manifest.Directories.Should().BeEquivalentTo(
             "Photos", "Photos/empty", "Photos/sub", "Photos/sub/deeper", "Photos/sub/empty-too");
     }
 
     [Fact]
-    public async Task BuildAsync_EmptyFolder_ListsTheFolderAndNoFiles()
+    public async Task Build_EmptyFolder_ListsTheFolderAndNoFiles()
     {
         var folder = Path.Combine(_tempDir, "Nothing");
         Directory.CreateDirectory(folder);
 
-        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { folder });
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync("s", new[] { folder })).Manifest;
 
         manifest.Files.Should().BeEmpty();
         manifest.Directories.Should().Equal("Nothing");
     }
 
     [Fact]
-    public async Task BuildAsync_FilesOnly_HasNoDirectories()
+    public async Task Build_FilesOnly_HasAnEmptyDirectoriesList()
     {
         var file = Path.Combine(_tempDir, "a.txt");
         await File.WriteAllTextAsync(file, "a");
 
-        var manifest = await TransferManifestBuilder.BuildAsync("s", new[] { file });
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync("s", new[] { file })).Manifest;
 
-        manifest.Directories.Should().BeNull();
+        manifest.Directories.Should().BeEmpty();
     }
 
     [Fact]

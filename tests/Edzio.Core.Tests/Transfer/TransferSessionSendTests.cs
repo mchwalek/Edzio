@@ -74,7 +74,8 @@ file static class TestData
         return new TransferManifest(
             SessionId:  Guid.NewGuid().ToString("N"),
             TotalBytes: file.SizeBytes,
-            Files:      new[] { file });
+            Files:      new[] { file },
+            Directories: Array.Empty<string>());
     }
 
     /// <summary>Builds an in-memory SQLite TransferRepository.</summary>
@@ -156,9 +157,9 @@ file static class TempFiles
         var filePath = Path.Combine(root, "file.bin");
         await File.WriteAllBytesAsync(filePath, content);
 
-        var manifest = await TransferManifestBuilder.BuildAsync(
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync(
             Guid.NewGuid().ToString("N"),
-            new[] { filePath });
+            new[] { filePath })).Manifest;
 
         return (root, manifest);
     }

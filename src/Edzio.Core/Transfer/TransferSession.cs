@@ -352,7 +352,7 @@ public static class TransferSession
         // keyed off the Chunk branch would leave it with no .part file at all,
         // and FinalizeFile's unconditional File.Move would throw FileNotFoundException.
         // Create every sent folder, so that empty folders arrive too.
-        foreach (var directory in manifest.Directories ?? Array.Empty<string>())
+        foreach (var directory in manifest.Directories)
             Directory.CreateDirectory(ManifestPathValidator.ResolveUnderRoot(outputRoot, directory));
 
         var partStreams = new Dictionary<int, FileStream>();

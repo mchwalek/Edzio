@@ -64,7 +64,7 @@ public static class ManifestPathValidator
                 throw new TransferException($"Manifest has an unsafe file path \"{file.RelativePath}\".");
         }
 
-        foreach (var directory in manifest.Directories ?? Array.Empty<string>())
+        foreach (var directory in manifest.Directories)
         {
             if (!IsSafeRelativePath(directory))
                 throw new TransferException($"Manifest has an unsafe folder path \"{directory}\".");

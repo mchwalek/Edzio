@@ -95,7 +95,7 @@ public sealed class FragmentedMessageTests : IDisposable
             chunks.Add(new ChunkInfo(i, 0, $"{i:X64}"[..64]));
 
         var fileEntry = new FileEntry("file.bin", realContent.Length, chunks);
-        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), realContent.Length, new[] { fileEntry });
+        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), realContent.Length, new[] { fileEntry }, Array.Empty<string>());
 
         return (sourceRoot, outputRoot, manifest, realContent);
     }
@@ -195,7 +195,7 @@ public sealed class FragmentedMessageTests : IDisposable
         var entry = await ChunkEngine.BuildFileEntryAsync(emptyFilePath, "empty.bin");
         entry.Chunks.Should().BeEmpty("a zero-byte file has no chunks — this is exactly the scenario that previously threw");
 
-        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), 0, new[] { entry });
+        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), 0, new[] { entry }, Array.Empty<string>());
 
         var senderRepo = RepositoryFactory.Create();
         var receiverRepo = RepositoryFactory.Create();

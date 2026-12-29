@@ -135,7 +135,8 @@ public sealed class TransferSessionReceiveTests : IDisposable
                         new ChunkInfo(0, chunk0.Length, ComputeSha256(chunk0)),
                         new ChunkInfo(1, chunk1.Length, ComputeSha256(chunk1)),
                     })
-            });
+            },
+            Directories: Array.Empty<string>());
 
         return (manifest, chunk0, chunk1);
     }

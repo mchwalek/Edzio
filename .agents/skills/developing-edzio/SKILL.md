@@ -22,7 +22,7 @@ Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platf
 | `TransferSession` | `Core/Transfer/` | Static class. `SendAsync` + `ReceiveAsync` implement the full wire protocol. |
 | `ChunkEngine` | `Core/Transfer/` | Splits files into 256 KB chunks (262,135-byte payload plus a 9-byte header = 262,144 bytes), computes SHA-256, writes/assembles on receive. |
 | `TransferManifestBuilder` | `Core/Transfer/` | Builds `TransferManifest` from a list of file and folder paths. Use `BuildSourceAsync`. It returns a `TransferSource` (the manifest and the full source path of each file), so the items can have different parent folders. It throws `TransferException` when two items have the same name (case-insensitive). |
-| `TransferManifest.Directories` | `Core/Models/` | Optional list of all folder paths in the tree, empty folders included. The receiver makes each folder. An older receiver ignores the field. |
+| `TransferManifest.Directories` | `Core/Models/` | List of all folder paths in the tree, empty folders included. It is never null. It is empty when the send has no folders. The receiver makes each folder. |
 | `ManifestPathValidator` | `Core/Transfer/` | Rejects unsafe manifest paths: rooted paths, `..`, backslashes, colons, reserved device names, segments that end in a dot or a space, and control characters. `TransferSession.ReceiveAsync` checks the manifest before it writes to disk or to the database. On an unsafe path it sends an `Error` message and throws. `ChunkEngine` resolves every path under the download folder (`ResolveUnderRoot`). |
 | `SendItemText` | `Core/Transfer/` | The text of one row in the Send list. A file row is its path. A folder row is `📁 <name> (<n> files, <size>)`. It reads the full tree, so do not call it on the UI thread. |
 | `TransferRepository` | `Core/Persistence/` | SQLite via EF Core. Tracks session state and which chunks have been received. |
@@ -43,7 +43,7 @@ Every `ITransferChannel` message starts with a 1-byte type prefix:
 
 | Byte | Name | Payload |
 | ---- | ---- | ------- |
-| `0x01` | Manifest | UTF-8 JSON of `TransferManifest`. The optional `Directories` field lists folder paths. |
+| `0x01` | Manifest | UTF-8 JSON of `TransferManifest`. The `Directories` field lists folder paths. |
 | `0x02` | Resume | UTF-8 JSON array of `{fileIndex,chunkIndex}` |
 | `0x03` | Chunk | `[4-byte LE fileIndex][4-byte LE chunkIndex][data]` |
 | `0x04` | Done | empty |

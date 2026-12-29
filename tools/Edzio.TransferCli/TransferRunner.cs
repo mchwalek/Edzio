@@ -160,7 +160,7 @@ public sealed class TransferRunner
             TransferManifestBuilder.BuildSourceAsync(Guid.NewGuid().ToString(), _options.Paths));
         var manifest = source.Manifest;
         _log.Info(Component,
-            $"Manifest built: {manifest.Files.Count} file(s), {manifest.Directories?.Count ?? 0} folder(s), {manifest.TotalBytes:N0} bytes");
+            $"Manifest built: {manifest.Files.Count} file(s), {manifest.Directories.Count} folder(s), {manifest.TotalBytes:N0} bytes");
 
         await Stage(ExitCodes.SignalingFailed, "connecting to the signaling server", async () =>
         {

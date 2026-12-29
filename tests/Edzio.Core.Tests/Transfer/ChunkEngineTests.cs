@@ -57,7 +57,7 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(path, new byte[size]);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(path, "resume.bin");
-        var manifest = new Core.Models.TransferManifest("s1", size, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", size, new[] { entry }, Array.Empty<string>());
 
         var skip = new HashSet<(int, int)> { (0, 0) }; // skip first chunk
         var chunks = new List<(int FileIndex, int ChunkIndex, byte[] Data)>();
@@ -93,7 +93,7 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(srcPath, original);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(srcPath, "orig.bin");
-        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry }, Array.Empty<string>());
 
         var outDir = Path.Combine(_tempDir, "out");
         Directory.CreateDirectory(outDir);
@@ -124,7 +124,7 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(srcPath, content);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(srcPath, "orig.bin");
-        var manifest = new Core.Models.TransferManifest("s1", content.Length, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", content.Length, new[] { entry }, Array.Empty<string>());
 
         var outDir = Path.Combine(_tempDir, "out");
         Directory.CreateDirectory(outDir);
@@ -155,7 +155,7 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(srcPath, original);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(srcPath, "orig.bin");
-        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry }, Array.Empty<string>());
 
         var outDir = Path.Combine(_tempDir, "out");
         Directory.CreateDirectory(outDir);

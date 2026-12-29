@@ -69,7 +69,7 @@ public sealed class FullPipelineBenchmarkTests : IDisposable
 
         var entry = await Core.Transfer.ChunkEngine.BuildFileEntryAsync(sourceFile, "test.bin");
         var manifest = new Core.Models.TransferManifest(
-            Guid.NewGuid().ToString("N"), data.Length, new[] { entry });
+            Guid.NewGuid().ToString("N"), data.Length, new[] { entry }, Array.Empty<string>());
 
         var senderRepo   = CreateOnDiskRepository(Path.Combine(_testDir, "sender.db"));
         var receiverRepo = CreateOnDiskRepository(Path.Combine(_testDir, "receiver.db"));

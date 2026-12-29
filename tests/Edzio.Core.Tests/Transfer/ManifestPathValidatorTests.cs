@@ -50,7 +50,7 @@ public class ManifestPathValidatorTests
     [Fact]
     public void Validate_UnsafeFilePath_ThrowsTransferException()
     {
-        var manifest = new TransferManifest("s", 0, new[] { new FileEntry("../evil.txt", 0, Array.Empty<ChunkInfo>()) });
+        var manifest = new TransferManifest("s", 0, new[] { new FileEntry("../evil.txt", 0, Array.Empty<ChunkInfo>()) }, Array.Empty<string>());
 
         var act = () => ManifestPathValidator.Validate(manifest);
 
@@ -102,7 +102,7 @@ public class ManifestPathValidatorTests
     [Fact]
     public void GetFinalFilePath_EscapingPath_Throws()
     {
-        var manifest = new TransferManifest("s", 0, new[] { new FileEntry("../../x.txt", 0, Array.Empty<ChunkInfo>()) });
+        var manifest = new TransferManifest("s", 0, new[] { new FileEntry("../../x.txt", 0, Array.Empty<ChunkInfo>()) }, Array.Empty<string>());
 
         var act = () => ChunkEngine.GetFinalFilePath(Path.GetTempPath(), manifest, 0);
 

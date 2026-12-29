@@ -6,17 +6,6 @@ namespace Edzio.Core.Transfer;
 public static class TransferManifestBuilder
 {
     /// <summary>
-    /// Builds the manifest for <paramref name="paths"/>. Use <see cref="BuildSourceAsync"/> to also
-    /// get the local path of each file.
-    /// </summary>
-    /// <param name="sessionId">The session ID for the manifest.</param>
-    /// <param name="paths">Full paths of the selected files and folders.</param>
-    /// <returns>The manifest.</returns>
-    /// <exception cref="TransferException">Two selected items have the same name.</exception>
-    public static async Task<TransferManifest> BuildAsync(string sessionId, IEnumerable<string> paths)
-        => (await BuildSourceAsync(sessionId, paths)).Manifest;
-
-    /// <summary>
     /// Builds the manifest for <paramref name="paths"/> and the local path of each file in it.
     /// A file goes to the receiver as its file name. A folder goes as its name and the tree below
     /// it. The items can come from different parent folders. Paths that do not exist are ignored.
@@ -78,7 +67,7 @@ public static class TransferManifestBuilder
             sessionId,
             fileEntries.Sum(f => f.SizeBytes),
             fileEntries,
-            directories.Count > 0 ? directories : null);
+            directories);
         return new TransferSource(manifest, sourceFiles);
     }
 }

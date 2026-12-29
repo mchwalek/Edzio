@@ -158,7 +158,7 @@ public class LanDirectTests
 
             var entry = await Core.Transfer.ChunkEngine.BuildFileEntryAsync(sourceFile, "payload.bin");
             var manifest = new Core.Models.TransferManifest(
-                Guid.NewGuid().ToString("N"), data.Length, new[] { entry });
+                Guid.NewGuid().ToString("N"), data.Length, new[] { entry }, Array.Empty<string>());
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
             using var listener = LanDirectListener.Start(Loopback);

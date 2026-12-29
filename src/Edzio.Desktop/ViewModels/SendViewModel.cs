@@ -218,7 +218,7 @@ public class SendViewModel : BaseViewModel, ITransferProgress
             var source = await TransferManifestBuilder.BuildSourceAsync(sessionId, SelectedPaths);
             var manifest = source.Manifest;
             EdzioLog.Info("SendVM",
-                $"Manifest built: {manifest.Files.Count} file(s), {manifest.Directories?.Count ?? 0} folder(s), {manifest.TotalBytes:N0} bytes");
+                $"Manifest built: {manifest.Files.Count} file(s), {manifest.Directories.Count} folder(s), {manifest.TotalBytes:N0} bytes");
 
             StatusMessage = "Waiting for connection...";
             EdzioLog.Info("SendVM", "Waiting for signaling connection...");
