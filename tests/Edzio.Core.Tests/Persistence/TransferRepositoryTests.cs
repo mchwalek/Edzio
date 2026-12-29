@@ -2,6 +2,7 @@ using Edzio.Core.Persistence;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace Edzio.Core.Tests.Persistence;
@@ -11,6 +12,7 @@ public class TransferRepositoryTests : IAsyncDisposable
     private readonly SqliteConnection _connection;
     private readonly TransferDbContext _db;
     private readonly TransferRepository _repo;
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
 
     public TransferRepositoryTests()
     {
@@ -23,7 +25,7 @@ public class TransferRepositoryTests : IAsyncDisposable
             .Options;
         _db = new TransferDbContext(options);
         _db.Database.EnsureCreated();
-        _repo = new TransferRepository(_db);
+        _repo = new TransferRepository(_db, _time);
     }
 
     public async ValueTask DisposeAsync()
@@ -70,17 +72,94 @@ public class TransferRepositoryTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task DeleteExpiredSessions_RemovesOldOnes()
+    public async Task DeleteExpiredSessions_EightDaysIdleIsDeleted_SixDaysIdleStays()
     {
         await _repo.SaveSessionAsync("old", "Dan", TransferDirection.Send, "{}", TransferStatus.InProgress);
-        // Manually age it
-        var entity = await _db.Sessions.FindAsync("old");
-        entity!.CreatedAt = DateTimeOffset.UtcNow.AddDays(-8);
-        await _db.SaveChangesAsync();
+        _time.Advance(TimeSpan.FromDays(2));
+        await _repo.SaveSessionAsync("recent", "Erin", TransferDirection.Receive, "{}", TransferStatus.Failed);
+        _time.Advance(TimeSpan.FromDays(6));
+
+        var deleted = await _repo.DeleteExpiredSessionsAsync(TimeSpan.FromDays(7));
+
+        deleted.Select(s => s.SessionId).Should().Equal("old");
+        (await FreshContext().Sessions.Select(s => s.SessionId).ToListAsync()).Should().Equal("recent");
+    }
+
+    [Fact]
+    public async Task DeleteExpiredSessions_OldSessionWithRecentChunkActivity_Stays()
+    {
+        await _repo.SaveSessionAsync("resumed", "Fay", TransferDirection.Receive, "{}", TransferStatus.InProgress);
+        _time.Advance(TimeSpan.FromDays(6));
+        await _repo.MarkChunksReceivedAsync("resumed", new[] { (0, 0) });
+        _time.Advance(TimeSpan.FromDays(2));
+
+        var deleted = await _repo.DeleteExpiredSessionsAsync(TimeSpan.FromDays(7));
+
+        deleted.Should().BeEmpty();
+        (await FreshContext().Sessions.FindAsync("resumed")).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task DeleteExpiredSessions_OldSessionWithRecentSingleChunkMark_Stays()
+    {
+        await _repo.SaveSessionAsync("resumed", "Fay", TransferDirection.Receive, "{}", TransferStatus.InProgress);
+        _time.Advance(TimeSpan.FromDays(6));
+        await _repo.MarkChunkReceivedAsync("resumed", 0, 0);
+        _time.Advance(TimeSpan.FromDays(2));
+
+        (await _repo.DeleteExpiredSessionsAsync(TimeSpan.FromDays(7))).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DeleteExpiredSessions_OldSessionWithRecentStatusChange_Stays()
+    {
+        await _repo.SaveSessionAsync("s", "Gil", TransferDirection.Send, "{}", TransferStatus.InProgress);
+        _time.Advance(TimeSpan.FromDays(6));
+        await _repo.UpdateStatusAsync("s", TransferStatus.Failed);
+        _time.Advance(TimeSpan.FromDays(2));
+
+        (await _repo.DeleteExpiredSessionsAsync(TimeSpan.FromDays(7))).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DeleteExpiredSessions_AlsoDeletesTheSessionsChunkRows()
+    {
+        await _repo.SaveSessionAsync("old", "Dan", TransferDirection.Receive, "{}", TransferStatus.InProgress);
+        await _repo.MarkChunksReceivedAsync("old", new[] { (0, 0), (0, 1) });
+        await _repo.SaveSessionAsync("keep", "Erin", TransferDirection.Receive, "{}", TransferStatus.InProgress);
+        await _repo.MarkChunkReceivedAsync("keep", 0, 0);
+        _time.Advance(TimeSpan.FromDays(8));
+        await _repo.UpdateStatusAsync("keep", TransferStatus.Failed);
 
         await _repo.DeleteExpiredSessionsAsync(TimeSpan.FromDays(7));
 
-        var loaded = await _repo.GetSessionAsync("old");
-        loaded.Should().BeNull();
+        var rows = await FreshContext().ReceivedChunks.Select(c => c.SessionId).ToListAsync();
+        rows.Should().Equal("keep");
     }
+
+    [Fact]
+    public async Task SaveSession_StoresOutputRoot_AndKeepsItWhenAnUpdatePassesNull()
+    {
+        await _repo.SaveSessionAsync("r", "Hal", TransferDirection.Receive, "{}", TransferStatus.InProgress, outputRoot: "C:/in");
+        await _repo.SaveSessionAsync("r", "Hal", TransferDirection.Receive, "{}", TransferStatus.Failed);
+
+        (await FreshContext().Sessions.FindAsync("r"))!.OutputRoot.Should().Be("C:/in");
+    }
+
+    [Fact]
+    public async Task GetIncompleteReceiveSessions_ReturnsOnlyReceivesThatDidNotComplete()
+    {
+        await _repo.SaveSessionAsync("r-prog", "A", TransferDirection.Receive, "{}", TransferStatus.InProgress);
+        await _repo.SaveSessionAsync("r-fail", "A", TransferDirection.Receive, "{}", TransferStatus.Failed);
+        await _repo.SaveSessionAsync("r-done", "A", TransferDirection.Receive, "{}", TransferStatus.Completed);
+        await _repo.SaveSessionAsync("s-prog", "A", TransferDirection.Send, "{}", TransferStatus.InProgress);
+
+        var sessions = await _repo.GetIncompleteReceiveSessionsAsync();
+
+        sessions.Select(s => s.SessionId).Should().BeEquivalentTo("r-prog", "r-fail");
+    }
+
+    // A second context on the same connection reads what the database holds, not the first context's cache.
+    private TransferDbContext FreshContext() =>
+        new(new DbContextOptionsBuilder<TransferDbContext>().UseSqlite(_connection).Options);
 }

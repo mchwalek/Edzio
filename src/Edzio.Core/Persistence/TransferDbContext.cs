@@ -13,6 +13,12 @@ public class TransferDbContext : DbContext
     {
         mb.Entity<TransferSessionEntity>().HasKey(e => e.SessionId);
 
+        // Store UTC ticks (INTEGER) so that SQLite can compare the value in a WHERE clause.
+        // The provider cannot translate a comparison of DateTimeOffset values that it stores as TEXT.
+        mb.Entity<TransferSessionEntity>()
+            .Property(e => e.LastActivityAt)
+            .HasConversion(v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero));
+
         mb.Entity<ReceivedChunkEntity>().HasKey(e => e.Id);
         mb.Entity<ReceivedChunkEntity>()
             .HasIndex(e => new { e.SessionId, e.FileIndex, e.ChunkIndex }).IsUnique();

@@ -279,7 +279,8 @@ public static class TransferSession
             peerName,
             TransferDirection.Receive,
             manifestJson,
-            TransferStatus.InProgress);
+            TransferStatus.InProgress,
+            outputRoot: Path.GetFullPath(outputRoot));
 
         // 5. Build and send Resume message (0x07, fragmented — large resume sets
         // can exceed one message just like the manifest)
