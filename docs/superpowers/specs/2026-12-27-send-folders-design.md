@@ -27,19 +27,19 @@ The design promises folder sharing without zipping. Today the Send page picks fi
 
 ### Wire format
 
-`TransferManifest` gets an optional fourth member, `Directories`: the forward-slash relative path of every folder in the sent trees, the top folder included. It is null for a files-only send. System.Text.Json ignores unknown properties by default, so an older receiver ignores the field and still gets every file. It only misses empty folders. A new receiver reads an old manifest with `Directories = null`. No message type changes.
+`TransferManifest` gets a required fourth member, `Directories`: the forward-slash relative path of every folder in the sent trees, the top folder included. It is an empty list for a files-only send. Wire compatibility with older versions is not needed until the end of Phase 1, so the field is not optional. No message type changes.
 
 ### Sender (Core)
 
-- `TransferManifestBuilder.BuildSourceAsync(sessionId, paths)` returns `TransferSource(Manifest, SourceFiles)`. `BuildAsync` stays and returns only the manifest.
+- `TransferManifestBuilder.BuildSourceAsync(sessionId, paths)` returns a `TransferSource`: the manifest plus the local path of each file and folder.
 - The builder rejects a selection in which two items get the same relative path, compared case-insensitively. Examples: two folders named `Photos`, or a file `Photos` and a folder `Photos`. It throws `TransferException` before any connection opens.
-- New `TransferSession.SendAsync(TransferSource, ...)` overload. The old `sourceRoot` overload maps to it.
+- `TransferSession.SendAsync` and `ChunkEngine.ReadChunksAsync` take a `TransferSource`. The old `sourceRoot` overloads are gone. Tests use `TransferSource.InFolder(root, manifest)`.
 
 ### Receiver (Core)
 
-- New `ManifestPathValidator`. A path is safe when it is not empty and has no backslash, no colon (drive letters, alternate streams) and no leading slash. Its segments must not be empty, `.` or `..`, and must not end in a dot or a space, because Windows trims those. Segments also must not contain `<>"|?*` or control characters, and must not be a reserved device name (`CON`, `NUL`, `COM1` and the rest). As a second guard, the resolved full path must stay under the download folder.
-- `TransferSession.ReceiveAsync` validates every file path and every `Directories` entry right after it reads the manifest. Before it touches the disk or the database. On failure it sends an Error message to the sender and throws `TransferException`.
-- `ChunkEngine.GetFinalFilePath` also checks containment as defense in depth.
+- `TransferSource` owns the path rules as constructor invariants, so no instance can hold an unsafe path. A path is safe when it is not empty and `Path.IsPathRooted` is false. No segment can be empty, `.` or `..`, or contain a character from `Path.GetInvalidFileNameChars`. On Windows, two rules have no framework API: a segment must not end in a dot or a space, because Windows trims those, and it must not be a device name (`CON`, `NUL`, `COM1` and the rest). `TransferSource.InFolder` also checks with `Path.GetRelativePath` that each resolved path stays under the download folder.
+- `TransferSession.ReceiveAsync` calls `TransferSource.InFolder(outputRoot, manifest)` right after it reads the manifest, before it touches the disk or the database. On failure it sends an Error message to the sender and throws `TransferException`.
+- `ChunkEngine.OpenPartStream` and `FinalizeFile` take the `TransferSource` and use its resolved paths.
 - The receiver creates each `Directories` entry before it opens the `.part` files.
 
 ### Resume

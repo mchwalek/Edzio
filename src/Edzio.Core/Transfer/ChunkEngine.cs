@@ -46,15 +46,6 @@ public static class ChunkEngine
         return new FileEntry(relativePath, sizeBytes, chunks);
     }
 
-    public static IAsyncEnumerable<(int FileIndex, int ChunkIndex, byte[] Data)> ReadChunksAsync(
-        string rootPath, TransferManifest manifest, HashSet<(int FileIndex, int ChunkIndex)> skipChunks,
-        CancellationToken ct = default)
-        => ReadChunksAsync(
-            new TransferSource(manifest, manifest.Files
-                .Select(f => Path.Combine(rootPath, f.RelativePath.Replace('/', Path.DirectorySeparatorChar)))
-                .ToList()),
-            skipChunks, ct);
-
     /// <summary>
     /// Reads the chunks of each file in <paramref name="source"/> from its local path, in manifest order.
     /// </summary>
@@ -67,14 +58,11 @@ public static class ChunkEngine
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         var manifest = source.Manifest;
-        if (source.SourceFiles.Count != manifest.Files.Count)
-            throw new ArgumentException("SourceFiles must have one path for each manifest file.", nameof(source));
-
         for (int fi = 0; fi < manifest.Files.Count; fi++)
         {
             var file = manifest.Files[fi];
 
-            await using var fs = File.OpenRead(source.SourceFiles[fi]);
+            await using var fs = File.OpenRead(source.LocalFiles[fi]);
             var buffer = new byte[ChunkSize];
 
             for (int ci = 0; ci < file.Chunks.Count; ci++)
@@ -92,14 +80,6 @@ public static class ChunkEngine
     }
 
     /// <summary>
-    /// Returns the absolute path of the final assembled file for
-    /// <paramref name="fileIndex"/> under <paramref name="outputRoot"/>.
-    /// </summary>
-    /// <exception cref="TransferException">The path is not in <paramref name="outputRoot"/>.</exception>
-    public static string GetFinalFilePath(string outputRoot, TransferManifest manifest, int fileIndex)
-        => ManifestPathValidator.ResolveUnderRoot(outputRoot, manifest.Files[fileIndex].RelativePath);
-
-    /// <summary>
     /// Opens (or creates) the in-progress <c>.part</c> file for
     /// <paramref name="fileIndex"/>. Chunks are written directly into this single
     /// stream at their final offsets, so no per-chunk temp files
@@ -114,9 +94,13 @@ public static class ChunkEngine
     /// receive loop this per-chunk file churn backpressured the whole SCTP pipe
     /// (see docs/debug/slow-webrtc-transfer-throughput).
     /// </remarks>
-    public static FileStream OpenPartStream(string outputRoot, TransferManifest manifest, int fileIndex)
+    /// <param name="target">The manifest and the local path of each file to write.</param>
+    /// <param name="fileIndex">The index of the file in the manifest.</param>
+    /// <returns>The open <c>.part</c> stream.</returns>
+    public static FileStream OpenPartStream(TransferSource target, int fileIndex)
     {
-        var finalPath = GetFinalFilePath(outputRoot, manifest, fileIndex);
+        var manifest = target.Manifest;
+        var finalPath = target.LocalFiles[fileIndex];
         var finalDir = Path.GetDirectoryName(finalPath);
         if (finalDir != null)
             Directory.CreateDirectory(finalDir);
@@ -166,9 +150,11 @@ public static class ChunkEngine
     /// Promotes a completed <c>.part</c> file to its final name. The caller must
     /// have disposed the part stream first.
     /// </summary>
-    public static void FinalizeFile(string outputRoot, TransferManifest manifest, int fileIndex)
+    /// <param name="target">The manifest and the local path of each file to write.</param>
+    /// <param name="fileIndex">The index of the file in the manifest.</param>
+    public static void FinalizeFile(TransferSource target, int fileIndex)
     {
-        var finalPath = GetFinalFilePath(outputRoot, manifest, fileIndex);
+        var finalPath = target.LocalFiles[fileIndex];
         File.Move(finalPath + ".part", finalPath, overwrite: true);
     }
 }

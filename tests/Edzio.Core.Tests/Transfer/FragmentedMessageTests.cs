@@ -126,7 +126,7 @@ public sealed class FragmentedMessageTests : IDisposable
         var (senderChannel, receiverChannel) = RecordingChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
 
-        var sendTask = TransferSession.SendAsync(sourceRoot, manifest, senderChannel, senderRepo, ct: cts.Token);
+        var sendTask = TransferSession.SendAsync(TransferSource.InFolder(sourceRoot, manifest), senderChannel, senderRepo, ct: cts.Token);
         var receiveTask = TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, receiverRepo, ct: cts.Token);
 
         await Task.WhenAll(sendTask, receiveTask);
@@ -163,7 +163,7 @@ public sealed class FragmentedMessageTests : IDisposable
         var (senderChannel, receiverChannel) = RecordingChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
-        var sendTask = TransferSession.SendAsync(sourceRoot, manifest, senderChannel, senderRepo, ct: cts.Token);
+        var sendTask = TransferSession.SendAsync(TransferSource.InFolder(sourceRoot, manifest), senderChannel, senderRepo, ct: cts.Token);
         var receiveTask = TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, receiverRepo, ct: cts.Token);
         var returnedManifest = await receiveTask;
         await sendTask;
@@ -202,7 +202,7 @@ public sealed class FragmentedMessageTests : IDisposable
         var (senderChannel, receiverChannel) = RecordingChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
-        var sendTask = TransferSession.SendAsync(sourceRoot, manifest, senderChannel, senderRepo, ct: cts.Token);
+        var sendTask = TransferSession.SendAsync(TransferSource.InFolder(sourceRoot, manifest), senderChannel, senderRepo, ct: cts.Token);
         var receiveTask = TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, receiverRepo, ct: cts.Token);
 
         await Task.WhenAll(sendTask, receiveTask);

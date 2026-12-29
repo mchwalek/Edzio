@@ -180,26 +180,8 @@ public static class TransferSession
     // ── SendAsync ───────────────────────────────────────────────────────
 
     /// <summary>
-    /// Sends <paramref name="manifest"/>. Each file is read from <paramref name="sourceRoot"/>
-    /// combined with its relative path. Use the <see cref="TransferSource"/> overload when the
-    /// items come from different parent folders.
-    /// </summary>
-    public static Task SendAsync(
-        string sourceRoot,
-        TransferManifest manifest,
-        ITransferChannel channel,
-        TransferRepository repository,
-        IProgress<TransferProgress>? progress = null,
-        CancellationToken ct = default)
-        => SendAsync(
-            new TransferSource(manifest, manifest.Files
-                .Select(f => Path.Combine(sourceRoot, f.RelativePath.Replace('/', Path.DirectorySeparatorChar)))
-                .ToList()),
-            channel, repository, progress, ct);
-
-    /// <summary>
     /// Sends the manifest of <paramref name="source"/>, then the chunks that the receiver does not
-    /// have yet, then Done. Each file is read from its path in <see cref="TransferSource.SourceFiles"/>.
+    /// have yet, then Done. Each file is read from its path in <see cref="TransferSource.LocalFiles"/>.
     /// </summary>
     /// <param name="source">The manifest and the local path of each file.</param>
     /// <param name="channel">The open or opening channel to the receiver.</param>
@@ -299,9 +281,10 @@ public static class TransferSession
 
         // 2b. Refuse unsafe paths before the disk or the database changes. The Error
         // message makes the sender stop instead of streaming chunks.
+        TransferSource target;
         try
         {
-            ManifestPathValidator.Validate(manifest);
+            target = TransferSource.InFolder(outputRoot, manifest);
         }
         catch (TransferException ex)
         {
@@ -352,12 +335,12 @@ public static class TransferSession
         // keyed off the Chunk branch would leave it with no .part file at all,
         // and FinalizeFile's unconditional File.Move would throw FileNotFoundException.
         // Create every sent folder, so that empty folders arrive too.
-        foreach (var directory in manifest.Directories)
-            Directory.CreateDirectory(ManifestPathValidator.ResolveUnderRoot(outputRoot, directory));
+        foreach (var directory in target.LocalDirectories)
+            Directory.CreateDirectory(directory);
 
         var partStreams = new Dictionary<int, FileStream>();
         for (int fi = 0; fi < manifest.Files.Count; fi++)
-            partStreams[fi] = ChunkEngine.OpenPartStream(outputRoot, manifest, fi);
+            partStreams[fi] = ChunkEngine.OpenPartStream(target, fi);
 
         var pendingMarks  = new List<(int FileIndex, int ChunkIndex)>();
         const int MarkFlushBatchSize = 16;
@@ -389,7 +372,7 @@ public static class TransferSession
 
                         if (!partStreams.TryGetValue(fileIndex, out var partStream))
                         {
-                            partStream = ChunkEngine.OpenPartStream(outputRoot, manifest, fileIndex);
+                            partStream = ChunkEngine.OpenPartStream(target, fileIndex);
                             partStreams[fileIndex] = partStream;
                         }
 
@@ -449,7 +432,7 @@ public static class TransferSession
                         $"Sender signalled Done but chunk {ci} of file {fi} was never received.");
             }
 
-            ChunkEngine.FinalizeFile(outputRoot, manifest, fi);
+            ChunkEngine.FinalizeFile(target, fi);
         }
 
         // 8. Mark session completed

@@ -178,31 +178,51 @@ public sealed class FolderTransferTests : IDisposable
         Directory.Exists(Path.Combine(outputRoot, "Photos", "empty")).Should().BeTrue();
     }
 
-    [Theory(Timeout = 30000)]
-    [InlineData("../escape.txt")]
-    [InlineData("sub/../../escape.txt")]
-    public async Task ReceiveAsync_UnsafeManifestPath_SendsErrorAndWritesNothing(string unsafePath)
+    /// <summary>
+    /// Makes a ManifestChunk message with one fragment: the type byte, totalParts = 1 and
+    /// partIndex = 0 (little-endian), then the JSON. A hostile peer can send any JSON, so the
+    /// test does not use <see cref="TransferSource"/>, which refuses unsafe paths.
+    /// </summary>
+    private static byte[] RawManifestMessage(string json)
     {
-        var sourceFile = Path.Combine(_testDir, "payload.txt");
-        await File.WriteAllTextAsync(sourceFile, "bad");
-        var entry = await ChunkEngine.BuildFileEntryAsync(sourceFile, "payload.txt") with { RelativePath = unsafePath };
-        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), entry.SizeBytes, new[] { entry }, Array.Empty<string>());
-        var source = new TransferSource(manifest, new[] { sourceFile });
+        var payload = System.Text.Encoding.UTF8.GetBytes(json);
+        var message = new byte[9 + payload.Length];
+        message[0] = (byte)TransferMessageType.ManifestChunk;
+        BitConverter.TryWriteBytes(message.AsSpan(1, 4), 1);
+        BitConverter.TryWriteBytes(message.AsSpan(5, 4), 0);
+        payload.CopyTo(message, 9);
+        return message;
+    }
+
+    [Theory(Timeout = 30000)]
+    [InlineData("../escape.txt", "ok")]
+    [InlineData("sub/../../escape.txt", "ok")]
+    [InlineData("ok.txt", "../escape")]
+    [InlineData("ok.txt", "C:/escape")]
+    public async Task ReceiveAsync_HostileManifestPath_SendsErrorAndWritesNothing(string filePath, string folderPath)
+    {
+        var sessionId = Guid.NewGuid().ToString("N");
+        var json = $$"""
+            {"SessionId":"{{sessionId}}","TotalBytes":3,
+             "Files":[{"RelativePath":"{{filePath}}","SizeBytes":3,"Chunks":[{"Index":0,"SizeBytes":3,"Sha256":"ab"}]}],
+             "Directories":["{{folderPath}}"]}
+            """;
         var outputRoot = Path.Combine(_testDir, "out", "inner");
         Directory.CreateDirectory(outputRoot);
         var receiverRepo = RepositoryFactory.Create();
         var (senderChannel, receiverChannel) = PipeChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
 
-        var sendTask = TransferSession.SendAsync(source, senderChannel, RepositoryFactory.Create(), ct: cts.Token);
-        var send = () => sendTask;
+        await senderChannel.SendAsync(RawManifestMessage(json), cts.Token);
         var receive = () => TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, receiverRepo, ct: cts.Token);
 
+        var unsafePath = filePath.Contains("..") ? filePath : folderPath;
         await receive.Should().ThrowAsync<TransferException>().WithMessage($"*{unsafePath}*");
-        await send.Should().ThrowAsync<TransferException>();
         receiverChannel.SentMessages.Should().ContainSingle()
             .Which[0].Should().Be((byte)TransferMessageType.Error);
-        Directory.GetFiles(Path.Combine(_testDir, "out"), "*", SearchOption.AllDirectories).Should().BeEmpty();
-        (await receiverRepo.GetSessionAsync(manifest.SessionId)).Should().BeNull();
+        Directory.GetFileSystemEntries(Path.Combine(_testDir, "out"), "*", SearchOption.AllDirectories)
+            .Should().Equal(outputRoot);
+        Directory.Exists(Path.Combine(_testDir, "escape")).Should().BeFalse();
+        (await receiverRepo.GetSessionAsync(sessionId)).Should().BeNull();
     }
 }

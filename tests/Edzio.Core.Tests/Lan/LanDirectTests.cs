@@ -168,7 +168,7 @@ public class LanDirectTests
             await using var receiverChannel = await acceptTask;
 
             var sendTask = Core.Transfer.TransferSession.SendAsync(
-                sourceRoot, manifest, senderChannel,
+                Core.Transfer.TransferSource.InFolder(sourceRoot, manifest), senderChannel,
                 Core.Tests.Transfer.RepositoryFactory.Create(), ct: cts.Token);
             var receiveTask = Core.Transfer.TransferSession.ReceiveAsync(
                 outputRoot, "PeerA", receiverChannel,

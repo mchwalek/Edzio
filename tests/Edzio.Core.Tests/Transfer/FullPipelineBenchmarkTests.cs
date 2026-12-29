@@ -95,7 +95,7 @@ public sealed class FullPipelineBenchmarkTests : IDisposable
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
         var sendTask = Core.Transfer.TransferSession.SendAsync(
-            sourceRoot, manifest, offererChannel, senderRepo, ct: cts.Token);
+            Core.Transfer.TransferSource.InFolder(sourceRoot, manifest), offererChannel, senderRepo, ct: cts.Token);
         var receiveTask = Core.Transfer.TransferSession.ReceiveAsync(
             outputRoot, "PeerA", answererChannel, receiverRepo, ct: cts.Token);
 

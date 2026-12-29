@@ -109,14 +109,27 @@ public class TransferManifestBuilderTests : IDisposable
 
         var source = await TransferManifestBuilder.BuildSourceAsync("s", new[] { file, folder });
 
-        source.SourceFiles.Should().HaveCount(source.Manifest.Files.Count);
+        source.LocalFiles.Should().HaveCount(source.Manifest.Files.Count);
         for (int i = 0; i < source.Manifest.Files.Count; i++)
         {
             var expectedParent = source.Manifest.Files[i].RelativePath == "a.txt" ? left : right;
             var expected = Path.Combine(expectedParent,
                 source.Manifest.Files[i].RelativePath.Replace('/', Path.DirectorySeparatorChar));
-            source.SourceFiles[i].Should().Be(expected);
+            source.LocalFiles[i].Should().Be(expected);
         }
+    }
+
+    [Fact]
+    public async Task BuildSourceAsync_Folder_MapsEachManifestFolderToItsSourcePath()
+    {
+        var parent = Path.Combine(_tempDir, "right", "deep");
+        var folder = MakeNestedTree(parent, "Photos");
+
+        var source = await TransferManifestBuilder.BuildSourceAsync("s", new[] { folder });
+
+        source.Manifest.Directories.Should().NotBeEmpty();
+        source.LocalDirectories.Should().Equal(source.Manifest.Directories
+            .Select(d => Path.Combine(parent, d.Replace('/', Path.DirectorySeparatorChar))));
     }
 
     [Fact]

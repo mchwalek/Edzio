@@ -12,16 +12,17 @@ public static class TransferManifestBuilder
     /// </summary>
     /// <param name="sessionId">The session ID for the manifest.</param>
     /// <param name="paths">Full paths of the selected files and folders.</param>
-    /// <returns>The manifest and the local path of each file in it.</returns>
+    /// <returns>The manifest and the local path of each file and folder in it.</returns>
     /// <exception cref="TransferException">
     /// Two selected items have the same name (case-insensitive), so they would go to the same
-    /// path at the receiver.
+    /// path at the receiver. Or a name is not safe to send, for example a Windows device name.
     /// </exception>
     public static async Task<TransferSource> BuildSourceAsync(string sessionId, IEnumerable<string> paths)
     {
         var fileEntries = new List<FileEntry>();
         var sourceFiles = new List<string>();
         var directories = new List<string>();
+        var localDirectories = new List<string>();
         var usedNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var rawPath in paths)
@@ -46,12 +47,19 @@ public static class TransferManifestBuilder
                 continue;
             }
 
-            var basePath = Path.GetDirectoryName(Path.GetFullPath(path))!;
+            var fullFolder = Path.GetFullPath(path);
+            var basePath = Path.GetDirectoryName(fullFolder)!;
             directories.Add(name);
+            localDirectories.Add(fullFolder);
             var subfolders = Directory.GetDirectories(path, "*", SearchOption.AllDirectories)
-                .Select(d => Path.GetRelativePath(basePath, d).Replace('\\', '/'))
-                .OrderBy(d => d, StringComparer.Ordinal);
-            directories.AddRange(subfolders);
+                .Select(Path.GetFullPath)
+                .Select(d => (Local: d, Relative: Path.GetRelativePath(basePath, d).Replace('\\', '/')))
+                .OrderBy(d => d.Relative, StringComparer.Ordinal);
+            foreach (var (local, relative) in subfolders)
+            {
+                directories.Add(relative);
+                localDirectories.Add(local);
+            }
 
             var files = Directory.GetFiles(path, "*", SearchOption.AllDirectories);
             Array.Sort(files);
@@ -68,6 +76,6 @@ public static class TransferManifestBuilder
             fileEntries.Sum(f => f.SizeBytes),
             fileEntries,
             directories);
-        return new TransferSource(manifest, sourceFiles);
+        return new TransferSource(manifest, sourceFiles, localDirectories);
     }
 }
