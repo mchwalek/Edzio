@@ -14,8 +14,8 @@ public static class TransferManifestBuilder
     /// <param name="paths">Full paths of the selected files and folders.</param>
     /// <returns>The manifest and the local path of each file and folder in it.</returns>
     /// <exception cref="TransferException">
-    /// Two selected items have the same name (case-insensitive), so they would go to the same
-    /// path at the receiver. Or a name is not safe to send, for example a Windows device name.
+    /// Two selected items have the same name, so they would go to the same path at the receiver.
+    /// The names are compared with <see cref="PathComparison.Comparer"/>. Or a name is not safe to send, for example a Windows device name.
     /// </exception>
     public static async Task<TransferSource> BuildSourceAsync(string sessionId, IEnumerable<string> paths)
     {
@@ -23,7 +23,7 @@ public static class TransferManifestBuilder
         var sourceFiles = new List<string>();
         var directories = new List<string>();
         var localDirectories = new List<string>();
-        var usedNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var usedNames = new Dictionary<string, string>(PathComparison.Comparer);
 
         foreach (var rawPath in paths)
         {

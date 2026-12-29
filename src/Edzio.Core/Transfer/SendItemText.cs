@@ -3,11 +3,6 @@ namespace Edzio.Core.Transfer;
 /// <summary>Makes the text of one selected item in the Send list.</summary>
 public static class SendItemText
 {
-    /// <summary>Returns true when <paramref name="path"/> is a folder that exists.</summary>
-    /// <param name="path">The full path of the selected item.</param>
-    /// <returns>True for a folder.</returns>
-    public static bool IsFolder(string path) => Directory.Exists(path);
-
     /// <summary>
     /// Returns the text for <paramref name="path"/>. A file gives its path. A folder gives its
     /// name, the number of files in its tree and their total size, for example
@@ -17,7 +12,7 @@ public static class SendItemText
     /// <returns>The text for the Send list.</returns>
     public static string Describe(string path)
     {
-        if (!IsFolder(path))
+        if (!Directory.Exists(path))
             return path;
 
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));

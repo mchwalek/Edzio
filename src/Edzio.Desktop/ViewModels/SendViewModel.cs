@@ -168,9 +168,9 @@ public class SendViewModel : BaseViewModel, ITransferProgress
 
     /// <summary>
     /// Adds files and folders to the current selection and skips paths that are
-    /// already in it (case-insensitive). The file picker, the folder picker and
-    /// drag-and-drop all use this method. A folder row gets its file count and
-    /// size from a background thread.
+    /// already in it (compared with <see cref="PathComparison.Comparison"/>). The file
+    /// picker, the folder picker and drag-and-drop all use this method. A folder row
+    /// gets its file count and size from a background thread.
     /// </summary>
     public void AddPaths(IEnumerable<string> paths)
     {
@@ -178,10 +178,15 @@ public class SendViewModel : BaseViewModel, ITransferProgress
         foreach (var path in paths)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
-            if (SelectedItems.Any(i => string.Equals(i.Path, path, StringComparison.OrdinalIgnoreCase))) continue;
-            var item = new SendItem(path, SendItemText.IsFolder(path));
+            if (SelectedItems.Any(i => string.Equals(i.Path, path, PathComparison.Comparison))) continue;
+            var item = new SendItem(path, Directory.Exists(path));
             SelectedItems.Add(item);
             added = true;
+
+            // The row shows the folder path now. DescribeFolderAsync counts the files on a
+            // thread-pool thread, then sets the row text on the UI thread. It catches and logs
+            // all exceptions, so the task never fails and the call does not wait for it.
+            // The count is only for the row text. Send builds the manifest again from the disk.
             if (item.IsFolder)
                 _ = DescribeFolderAsync(item);
         }

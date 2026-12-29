@@ -52,12 +52,12 @@ public sealed class SendItemTextTests : IDisposable
     }
 
     [Fact]
-    public void IsFolder_TellsFoldersFromFiles()
+    public void Describe_TreeOfOnlyEmptyFolders_SaysEmpty()
     {
-        var file = Path.Combine(_tempDir, "a.txt");
-        File.WriteAllText(file, "a");
+        var folder = Path.Combine(_tempDir, "Shell");
+        Directory.CreateDirectory(Path.Combine(folder, "a", "b"));
+        Directory.CreateDirectory(Path.Combine(folder, "c"));
 
-        SendItemText.IsFolder(_tempDir).Should().BeTrue();
-        SendItemText.IsFolder(file).Should().BeFalse();
+        SendItemText.Describe(folder).Should().Be("📁 Shell (empty)");
     }
 }
