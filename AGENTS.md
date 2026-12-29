@@ -167,6 +167,8 @@ interface ILocalDiscovery : IAsyncDisposable {
 
 Every `ITransferChannel` message starts with a 1-byte type tag (`0x01`–`0x0B`). The message table is in the **developing-edzio** skill, "Wire Protocol". `TransferMessageType` is the canonical source.
 
+Wire compatibility with older app versions is not necessary until the end of Phase 1. You can modify the wire format and the manifest shape. Do not add optional fields or old-shape tests only for compatibility.
+
 ## Signaling Server Endpoints
 
 - `GET /health` → `"ok"` (the deploy workflow checks it after each deploy. The desktop app does not poll it)
@@ -183,7 +185,7 @@ Client callbacks (server → client): `OfferReceived(sdp)`, `AnswerReceived(sdp)
 Before committing, verify:
 
 1. `dotnet build Edzio.slnx` — 0 errors
-2. `dotnet test Edzio.slnx` - all tests pass. Last verified run: Core 152 total, 148 passed, 4 skipped. CLI 32 total, 32 passed. Server 54 total, 54 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source. `BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake that fails about 10% of runs. Rerun it alone before you doubt your edit.
+2. `dotnet test Edzio.slnx` - all tests pass. Last verified run: Core 218 total, 214 passed, 4 skipped. CLI 32 total, 32 passed. Server 54 total, 54 passed. Expect 4 skipped tests: 2 WebRTC integration tests and 2 diagnostic timing benchmarks. Each has `Skip` in the source. `BothSides_OnSameHost_EstablishLanDirectChannel` is a known flake that fails about 10% of runs. Rerun it alone before you doubt your edit.
 3. If the edit touches `src/Edzio.Desktop/` or user-visible Core behavior, run `scripts/vm-harness/Invoke-UiSmoke.ps1` and put the `UI SMOKE: PASS` or `FAIL` line and the failed checks in the PR. See the **testing-edzio** skill.
 
 **Do NOT commit:**

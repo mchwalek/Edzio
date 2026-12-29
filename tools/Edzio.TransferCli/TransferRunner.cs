@@ -156,9 +156,11 @@ public sealed class TransferRunner
                 throw new CliFailure(ExitCodes.BadArguments, $"path does not exist: {path}");
         }
 
-        var manifest = await Stage(ExitCodes.TransferFailed, "building the manifest", () =>
-            TransferManifestBuilder.BuildAsync(Guid.NewGuid().ToString(), _options.Paths));
-        _log.Info(Component, $"Manifest built: {manifest.Files.Count} file(s), {manifest.TotalBytes:N0} bytes");
+        var source = await Stage(ExitCodes.TransferFailed, "building the manifest", () =>
+            TransferManifestBuilder.BuildSourceAsync(Guid.NewGuid().ToString(), _options.Paths));
+        var manifest = source.Manifest;
+        _log.Info(Component,
+            $"Manifest built: {manifest.Files.Count} file(s), {manifest.Directories.Count} folder(s), {manifest.TotalBytes:N0} bytes");
 
         await Stage(ExitCodes.SignalingFailed, "connecting to the signaling server", async () =>
         {
@@ -180,11 +182,8 @@ public sealed class TransferRunner
         var type = channel.GetType().Name;
         _log.Info(Component, $"Channel established: {type}");
 
-        // Same rule as SendViewModel: the parent folder of the first path. The parser
-        // checks that every path has the same parent.
-        var sourceRoot = CliParser.ParentOf(_options.Paths[0])!;
         await Stage(ExitCodes.TransferFailed, "sending files", () =>
-            TransferSession.SendAsync(sourceRoot, manifest, channel, repo, null, ct));
+            TransferSession.SendAsync(source, channel, repo, null, ct));
         Done(type, manifest.Files.Count, manifest.TotalBytes);
         return ExitCodes.Ok;
     }

@@ -158,7 +158,7 @@ public class LanDirectTests
 
             var entry = await Core.Transfer.ChunkEngine.BuildFileEntryAsync(sourceFile, "payload.bin");
             var manifest = new Core.Models.TransferManifest(
-                Guid.NewGuid().ToString("N"), data.Length, new[] { entry });
+                Guid.NewGuid().ToString("N"), data.Length, new[] { entry }, Array.Empty<string>());
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
             using var listener = LanDirectListener.Start(Loopback);
@@ -168,7 +168,7 @@ public class LanDirectTests
             await using var receiverChannel = await acceptTask;
 
             var sendTask = Core.Transfer.TransferSession.SendAsync(
-                sourceRoot, manifest, senderChannel,
+                Core.Transfer.TransferSource.InFolder(sourceRoot, manifest), senderChannel,
                 Core.Tests.Transfer.RepositoryFactory.Create(), ct: cts.Token);
             var receiveTask = Core.Transfer.TransferSession.ReceiveAsync(
                 outputRoot, "PeerA", receiverChannel,

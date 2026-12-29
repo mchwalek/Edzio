@@ -335,6 +335,48 @@ Describe 'Get-FileTreeHashMap and Get-SourceHashMap' {
     }
 }
 
+Describe 'Get-FolderTreeList' {
+    $root = Join-Path $TestDrive 'dirs'
+    New-Item -ItemType Directory -Path (Join-Path $root 'b\deeper') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $root 'a-empty') -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $root 'b\file.txt'), 'x')
+
+    It 'lists the root and every folder below it, empty folders included, sorted' {
+        $dirs = @(Get-FolderTreeList -Root $root -Prefix 'dirs')
+        ($dirs -join '|') | Should Be 'dirs|dirs/a-empty|dirs/b|dirs/b/deeper'
+    }
+    It 'uses "." for the root without a prefix' {
+        $dirs = @(Get-FolderTreeList -Root $root)
+        ($dirs -join '|') | Should Be '.|a-empty|b|b/deeper'
+    }
+    It 'gives strings that @() does not wrap a second time' {
+        $dirs = @(Get-FolderTreeList -Root $root)
+        $dirs.Count | Should Be 4
+        $dirs[0].GetType().Name | Should Be 'String'
+    }
+    It 'gives nothing for a missing folder' {
+        @(Get-FolderTreeList -Root (Join-Path $TestDrive 'none')).Count | Should Be 0
+    }
+}
+
+Describe 'Compare-FolderList' {
+    It 'gives no problems when every expected folder is present' {
+        @(Compare-FolderList -Expected @('t', 't/empty') -Actual @('t', 't/empty', 't/extra')).Count | Should Be 0
+    }
+    It 'names each missing folder' {
+        $problems = @(Compare-FolderList -Expected @('t', 't/empty', 't/sub/empty-too') -Actual @('t'))
+        ($problems -join '|') | Should Be 'missing folder: t/empty|missing folder: t/sub/empty-too'
+    }
+    It 'ignores case' {
+        @(Compare-FolderList -Expected @('T/Empty') -Actual @('t/empty')).Count | Should Be 0
+    }
+    It 'reports every expected folder when the received tree is missing' {
+        $problems = @(Compare-FolderList -Expected @('t') -Actual @())
+        $problems.Count | Should Be 1
+        $problems[0] | Should Be 'missing folder: t'
+    }
+}
+
 Describe 'Guest command line helpers' {
     It 'makes a request id that the guest script accepts' {
         New-GuestRequestId -Action PageSmoke | Should Match '^pagesmoke-\d{14}-[0-9a-f]{4}$'

@@ -673,6 +673,63 @@ function Get-SourceHashMap {
     throw ('The source path does not exist: {0}' -f $Path)
 }
 
+function Get-FolderTreeList {
+    <#
+    .SYNOPSIS
+    Returns the sorted relative paths (with forward slashes) of Root and of every folder below it.
+    .DESCRIPTION
+    Root itself gives Prefix, or "." without Prefix. Every other path starts
+    with "<Prefix>/" when Prefix is set. A folder that does not exist gives
+    nothing. Empty folders are in the list, so a compare shows a lost empty
+    folder.
+    .EXAMPLE
+    $dirs = @(Get-FolderTreeList -Root C:\in\tree -Prefix tree)
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Root,
+        [string]$Prefix = ''
+    )
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
+    $full = (Resolve-Path -LiteralPath $Root).ProviderPath.TrimEnd('\')
+    $list = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrEmpty($Prefix)) { $list.Add('.') } else { $list.Add($Prefix) }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $full -Directory -Recurse -Force)) {
+        $relative = $dir.FullName.Substring($full.Length + 1).Replace('\', '/')
+        if (-not [string]::IsNullOrEmpty($Prefix)) { $relative = $Prefix + '/' + $relative }
+        $list.Add($relative)
+    }
+    $sorted = $list.ToArray()
+    [System.Array]::Sort($sorted, [System.StringComparer]::OrdinalIgnoreCase)
+    return $sorted
+}
+
+function Compare-FolderList {
+    <#
+    .SYNOPSIS
+    Returns one "missing folder: <path>" line for each Expected path that is not in Actual.
+    .DESCRIPTION
+    The compare ignores case, as Windows does. Extra folders in Actual are not
+    a problem. No output means that every expected folder is present.
+    .EXAMPLE
+    $problems = @(Compare-FolderList -Expected $sent -Actual $received)
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [AllowEmptyCollection()][string[]]$Expected = @(),
+        [AllowEmptyCollection()][string[]]$Actual = @()
+    )
+    $present = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in @($Actual)) { [void]$present.Add($path) }
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($path in @($Expected)) {
+        if (-not $present.Contains($path)) { $problems.Add(('missing folder: {0}' -f $path)) }
+    }
+    return $problems.ToArray()
+}
+
 function New-GuestRequestId {
     <#
     .SYNOPSIS
@@ -827,6 +884,8 @@ Export-ModuleMember -Function @(
     'ConvertTo-HashMap',
     'Get-FileTreeHashMap',
     'Get-SourceHashMap',
+    'Get-FolderTreeList',
+    'Compare-FolderList',
     'New-GuestRequestId',
     'Get-GuestUiaCommandLine',
     'ConvertFrom-CodeFileText',

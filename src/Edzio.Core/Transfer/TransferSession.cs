@@ -179,14 +179,25 @@ public static class TransferSession
 
     // ── SendAsync ───────────────────────────────────────────────────────
 
+    /// <summary>
+    /// Sends the manifest of <paramref name="source"/>, then the chunks that the receiver does not
+    /// have yet, then Done. Each file is read from its path in <see cref="TransferSource.LocalFiles"/>.
+    /// </summary>
+    /// <param name="source">The manifest and the local path of each file.</param>
+    /// <param name="channel">The open or opening channel to the receiver.</param>
+    /// <param name="repository">Stores the send session.</param>
+    /// <param name="progress">Gets a report after each chunk. Can be null.</param>
+    /// <param name="ct">Cancels the send.</param>
+    /// <exception cref="TransferException">The receiver refused the manifest, or the protocol failed.</exception>
     public static async Task SendAsync(
-        string sourceRoot,
-        TransferManifest manifest,
+        TransferSource source,
         ITransferChannel channel,
         TransferRepository repository,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default)
     {
+        var manifest = source.Manifest;
+
         // 1. Wait until the data channel is open
         await channel.WaitForOpenAsync(ct);
 
@@ -219,7 +230,7 @@ public static class TransferSession
         long bytesSent = 0;
 
         await foreach (var (fileIndex, chunkIndex, data) in
-            ChunkEngine.ReadChunksAsync(sourceRoot, manifest, skipChunks, ct))
+            ChunkEngine.ReadChunksAsync(source, skipChunks, ct))
         {
             var chunkMsg = BuildChunkMessage(fileIndex, chunkIndex, data);
             await channel.SendAsync(chunkMsg, ct);
@@ -268,10 +279,33 @@ public static class TransferSession
         TransferManifest manifest = JsonSerializer.Deserialize<TransferManifest>(manifestJsonBytes)
             ?? throw new TransferException("Failed to deserialize TransferManifest.");
 
+        // 2b. Refuse unsafe paths before the disk or the database changes. The Error
+        // message makes the sender stop instead of streaming chunks.
+        TransferSource target;
+        try
+        {
+            target = TransferSource.InFolder(outputRoot, manifest);
+        }
+        catch (TransferException ex)
+        {
+            var error = System.Text.Encoding.UTF8.GetBytes(ex.Message);
+            var errorMsg = new byte[1 + error.Length];
+            errorMsg[0] = (byte)TransferMessageType.Error;
+            error.CopyTo(errorMsg, 1);
+            await channel.SendAsync(errorMsg, ct);
+            throw;
+        }
+
         // 3. Load already-received chunks from the repository
         IReadOnlyList<(int FileIndex, int ChunkIndex)> existingChunks =
             await repository.GetReceivedChunksAsync(manifest.SessionId);
-        var receivedSet = new HashSet<(int, int)>(existingChunks);
+
+        // The database rows tell which chunks were written in an earlier session. The .part
+        // file can be missing, short or changed since then, so check each chunk on the disk.
+        // markedSet holds the rows, which must not get duplicates (unique index).
+        // receivedSet holds the chunks that are correct on the disk. The sender sends all others.
+        var markedSet = new HashSet<(int, int)>(existingChunks);
+        var receivedSet = ChunkEngine.VerifyChunksOnDisk(target, existingChunks);
 
         // 4. Save/update session in repository
         await repository.SaveSessionAsync(
@@ -284,17 +318,17 @@ public static class TransferSession
         // 5. Build and send Resume message (0x07, fragmented — large resume sets
         // can exceed one message just like the manifest)
         byte[] resumeJsonBytes = JsonSerializer.SerializeToUtf8Bytes(
-            existingChunks.Select(c => new { fileIndex = c.FileIndex, chunkIndex = c.ChunkIndex }));
+            receivedSet.Select(c => new { fileIndex = c.FileIndex, chunkIndex = c.ChunkIndex }));
         await SendFragmentedAsync(channel, TransferMessageType.ResumeChunk, resumeJsonBytes, ct);
 
         // 6. Receive chunks until Done (0x04)
         int totalChunks = manifest.Files.Sum(f => f.Chunks.Count);
-        long bytesReceived = existingChunks.Sum(c =>
+        long bytesReceived = receivedSet.Sum(c =>
         {
             var file = manifest.Files[c.FileIndex];
             return (long)file.Chunks[c.ChunkIndex].SizeBytes;
         });
-        int chunksComplete = existingChunks.Count;
+        int chunksComplete = receivedSet.Count;
 
         // One kept-open .part stream per file — chunks are written at their final
         // offsets, so there are no per-chunk temp files and no assembly copy pass.
@@ -306,9 +340,13 @@ public static class TransferSession
         // file (an empty source file) never gets a Chunk message, so a lazy-open
         // keyed off the Chunk branch would leave it with no .part file at all,
         // and FinalizeFile's unconditional File.Move would throw FileNotFoundException.
+        // Create every sent folder, so that empty folders arrive too.
+        foreach (var directory in target.LocalDirectories)
+            Directory.CreateDirectory(directory);
+
         var partStreams = new Dictionary<int, FileStream>();
         for (int fi = 0; fi < manifest.Files.Count; fi++)
-            partStreams[fi] = ChunkEngine.OpenPartStream(outputRoot, manifest, fi);
+            partStreams[fi] = ChunkEngine.OpenPartStream(target, fi);
 
         var pendingMarks  = new List<(int FileIndex, int ChunkIndex)>();
         const int MarkFlushBatchSize = 16;
@@ -340,16 +378,18 @@ public static class TransferSession
 
                         if (!partStreams.TryGetValue(fileIndex, out var partStream))
                         {
-                            partStream = ChunkEngine.OpenPartStream(outputRoot, manifest, fileIndex);
+                            partStream = ChunkEngine.OpenPartStream(target, fileIndex);
                             partStreams[fileIndex] = partStream;
                         }
 
                         await ChunkEngine.WriteChunkAsync(partStream, manifest, fileIndex, chunkIndex, data, ct);
 
-                        // Only queue a DB mark the first time we see this chunk —
+                        // Only queue a DB mark when the chunk has no row yet —
                         // re-sent chunks are rewritten (harmless, idempotent) but must
-                        // not produce duplicate rows.
-                        if (receivedSet.Add((fileIndex, chunkIndex)))
+                        // not produce duplicate rows. A chunk that failed the disk check
+                        // has a row already.
+                        receivedSet.Add((fileIndex, chunkIndex));
+                        if (markedSet.Add((fileIndex, chunkIndex)))
                         {
                             pendingMarks.Add((fileIndex, chunkIndex));
                             if (pendingMarks.Count >= MarkFlushBatchSize)
@@ -400,7 +440,7 @@ public static class TransferSession
                         $"Sender signalled Done but chunk {ci} of file {fi} was never received.");
             }
 
-            ChunkEngine.FinalizeFile(outputRoot, manifest, fi);
+            ChunkEngine.FinalizeFile(target, fi);
         }
 
         // 8. Mark session completed

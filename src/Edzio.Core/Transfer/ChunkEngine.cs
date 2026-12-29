@@ -46,16 +46,23 @@ public static class ChunkEngine
         return new FileEntry(relativePath, sizeBytes, chunks);
     }
 
+    /// <summary>
+    /// Reads the chunks of each file in <paramref name="source"/> from its local path, in manifest order.
+    /// </summary>
+    /// <param name="source">The manifest and the local path of each file.</param>
+    /// <param name="skipChunks">Chunks that the receiver already has. They are read but not returned.</param>
+    /// <param name="ct">Cancels the read.</param>
+    /// <returns>The file index, the chunk index and the bytes of each chunk to send.</returns>
     public static async IAsyncEnumerable<(int FileIndex, int ChunkIndex, byte[] Data)> ReadChunksAsync(
-        string rootPath, TransferManifest manifest, HashSet<(int FileIndex, int ChunkIndex)> skipChunks,
+        TransferSource source, HashSet<(int FileIndex, int ChunkIndex)> skipChunks,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        var manifest = source.Manifest;
         for (int fi = 0; fi < manifest.Files.Count; fi++)
         {
             var file = manifest.Files[fi];
-            var filePath = Path.Combine(rootPath, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
 
-            await using var fs = File.OpenRead(filePath);
+            await using var fs = File.OpenRead(source.LocalFiles[fi]);
             var buffer = new byte[ChunkSize];
 
             for (int ci = 0; ci < file.Chunks.Count; ci++)
@@ -73,14 +80,6 @@ public static class ChunkEngine
     }
 
     /// <summary>
-    /// Returns the absolute path of the final assembled file for
-    /// <paramref name="fileIndex"/> under <paramref name="outputRoot"/>.
-    /// </summary>
-    public static string GetFinalFilePath(string outputRoot, TransferManifest manifest, int fileIndex)
-        => Path.Combine(outputRoot,
-            manifest.Files[fileIndex].RelativePath.Replace('/', Path.DirectorySeparatorChar));
-
-    /// <summary>
     /// Opens (or creates) the in-progress <c>.part</c> file for
     /// <paramref name="fileIndex"/>. Chunks are written directly into this single
     /// stream at their final offsets, so no per-chunk temp files
@@ -95,9 +94,13 @@ public static class ChunkEngine
     /// receive loop this per-chunk file churn backpressured the whole SCTP pipe
     /// (see docs/debug/slow-webrtc-transfer-throughput).
     /// </remarks>
-    public static FileStream OpenPartStream(string outputRoot, TransferManifest manifest, int fileIndex)
+    /// <param name="target">The manifest and the local path of each file to write.</param>
+    /// <param name="fileIndex">The index of the file in the manifest.</param>
+    /// <returns>The open <c>.part</c> stream.</returns>
+    public static FileStream OpenPartStream(TransferSource target, int fileIndex)
     {
-        var finalPath = GetFinalFilePath(outputRoot, manifest, fileIndex);
+        var manifest = target.Manifest;
+        var finalPath = target.LocalFiles[fileIndex];
         var finalDir = Path.GetDirectoryName(finalPath);
         if (finalDir != null)
             Directory.CreateDirectory(finalDir);
@@ -144,12 +147,69 @@ public static class ChunkEngine
     }
 
     /// <summary>
+    /// Returns the chunks from <paramref name="chunks"/> whose bytes in the <c>.part</c> file
+    /// have the SHA-256 from the manifest. A chunk is not returned when its <c>.part</c> file
+    /// is missing, is too short or has different bytes at the chunk offset.
+    /// </summary>
+    /// <remarks>
+    /// The receiver calls this before it sends Resume. The database tells which chunks were
+    /// written, but the file can change after that. For example, a user can delete it.
+    /// </remarks>
+    /// <param name="target">The manifest and the local path of each file to write.</param>
+    /// <param name="chunks">The chunks that the database marks as received.</param>
+    /// <returns>The chunks that are correct on the disk.</returns>
+    public static HashSet<(int FileIndex, int ChunkIndex)> VerifyChunksOnDisk(
+        TransferSource target, IEnumerable<(int FileIndex, int ChunkIndex)> chunks)
+    {
+        var verified = new HashSet<(int FileIndex, int ChunkIndex)>();
+        var buffer = new byte[ChunkSize];
+
+        foreach (var fileGroup in chunks.GroupBy(c => c.FileIndex))
+        {
+            int fileIndex = fileGroup.Key;
+            if (fileIndex < 0 || fileIndex >= target.Manifest.Files.Count)
+                continue;
+
+            var partPath = target.LocalFiles[fileIndex] + ".part";
+            if (!File.Exists(partPath))
+                continue;
+
+            var fileChunks = target.Manifest.Files[fileIndex].Chunks;
+            var offsets = new long[fileChunks.Count];
+            for (int i = 1; i < fileChunks.Count; i++)
+                offsets[i] = offsets[i - 1] + fileChunks[i - 1].SizeBytes;
+
+            using var stream = new FileStream(partPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            foreach (var (_, chunkIndex) in fileGroup)
+            {
+                if (chunkIndex < 0 || chunkIndex >= fileChunks.Count)
+                    continue;
+
+                long offset = offsets[chunkIndex];
+                int size = fileChunks[chunkIndex].SizeBytes;
+                if (size < 0 || size > ChunkSize || stream.Length < offset + size)
+                    continue;
+
+                stream.Position = offset;
+                stream.ReadExactly(buffer, 0, size);
+                var actual = Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, size))).ToLowerInvariant();
+                if (actual == fileChunks[chunkIndex].Sha256)
+                    verified.Add((fileIndex, chunkIndex));
+            }
+        }
+
+        return verified;
+    }
+
+    /// <summary>
     /// Promotes a completed <c>.part</c> file to its final name. The caller must
     /// have disposed the part stream first.
     /// </summary>
-    public static void FinalizeFile(string outputRoot, TransferManifest manifest, int fileIndex)
+    /// <param name="target">The manifest and the local path of each file to write.</param>
+    /// <param name="fileIndex">The index of the file in the manifest.</param>
+    public static void FinalizeFile(TransferSource target, int fileIndex)
     {
-        var finalPath = GetFinalFilePath(outputRoot, manifest, fileIndex);
+        var finalPath = target.LocalFiles[fileIndex];
         File.Move(finalPath + ".part", finalPath, overwrite: true);
     }
 }

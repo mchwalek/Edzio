@@ -57,11 +57,11 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(path, new byte[size]);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(path, "resume.bin");
-        var manifest = new Core.Models.TransferManifest("s1", size, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", size, new[] { entry }, Array.Empty<string>());
 
         var skip = new HashSet<(int, int)> { (0, 0) }; // skip first chunk
         var chunks = new List<(int FileIndex, int ChunkIndex, byte[] Data)>();
-        await foreach (var chunk in ChunkEngine.ReadChunksAsync(_tempDir, manifest, skip))
+        await foreach (var chunk in ChunkEngine.ReadChunksAsync(TransferSource.InFolder(_tempDir, manifest), skip))
             chunks.Add(chunk);
 
         chunks.Should().HaveCount(1);
@@ -93,18 +93,18 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(srcPath, original);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(srcPath, "orig.bin");
-        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry }, Array.Empty<string>());
 
         var outDir = Path.Combine(_tempDir, "out");
         Directory.CreateDirectory(outDir);
 
-        await using (var partStream = ChunkEngine.OpenPartStream(outDir, manifest, 0))
+        await using (var partStream = ChunkEngine.OpenPartStream(TransferSource.InFolder(outDir, manifest), 0))
         {
-            await foreach (var (fi, ci, data) in ChunkEngine.ReadChunksAsync(_tempDir, manifest, new HashSet<(int,int)>()))
+            await foreach (var (fi, ci, data) in ChunkEngine.ReadChunksAsync(TransferSource.InFolder(_tempDir, manifest), new HashSet<(int,int)>()))
                 await ChunkEngine.WriteChunkAsync(partStream, manifest, fi, ci, data);
         }
 
-        ChunkEngine.FinalizeFile(outDir, manifest, 0);
+        ChunkEngine.FinalizeFile(TransferSource.InFolder(outDir, manifest), 0);
 
         var finalPath = Path.Combine(outDir, "orig.bin");
         File.Exists(finalPath + ".part").Should().BeFalse();
@@ -124,7 +124,7 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(srcPath, content);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(srcPath, "orig.bin");
-        var manifest = new Core.Models.TransferManifest("s1", content.Length, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", content.Length, new[] { entry }, Array.Empty<string>());
 
         var outDir = Path.Combine(_tempDir, "out");
         Directory.CreateDirectory(outDir);
@@ -133,7 +133,7 @@ public class ChunkEngineTests : IDisposable
         var stalePartPath = Path.Combine(outDir, "orig.bin.part");
         await File.WriteAllBytesAsync(stalePartPath, new byte[content.Length + 1000]);
 
-        await using (var partStream = ChunkEngine.OpenPartStream(outDir, manifest, 0))
+        await using (var partStream = ChunkEngine.OpenPartStream(TransferSource.InFolder(outDir, manifest), 0))
         {
             partStream.Length.Should().Be(content.Length,
                 "the stale trailing bytes from a previous, larger transfer must be truncated immediately on open");
@@ -141,7 +141,7 @@ public class ChunkEngineTests : IDisposable
             await ChunkEngine.WriteChunkAsync(partStream, manifest, 0, 0, content);
         }
 
-        ChunkEngine.FinalizeFile(outDir, manifest, 0);
+        ChunkEngine.FinalizeFile(TransferSource.InFolder(outDir, manifest), 0);
 
         var result = await File.ReadAllBytesAsync(Path.Combine(outDir, "orig.bin"));
         result.Should().Equal(content, "the final file must not contain any stale trailing bytes");
@@ -155,12 +155,12 @@ public class ChunkEngineTests : IDisposable
         await File.WriteAllBytesAsync(srcPath, original);
 
         var entry = await ChunkEngine.BuildFileEntryAsync(srcPath, "orig.bin");
-        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry });
+        var manifest = new Core.Models.TransferManifest("s1", original.Length, new[] { entry }, Array.Empty<string>());
 
         var outDir = Path.Combine(_tempDir, "out");
         Directory.CreateDirectory(outDir);
 
-        await using var partStream = ChunkEngine.OpenPartStream(outDir, manifest, 0);
+        await using var partStream = ChunkEngine.OpenPartStream(TransferSource.InFolder(outDir, manifest), 0);
         var corrupted = new byte[] { 99, 99, 99 };
 
         await Assert.ThrowsAsync<InvalidDataException>(

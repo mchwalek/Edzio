@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows.Input;
+using CommunityToolkit.Maui.Storage;
 using Edzio.Core.Discovery;
 using Edzio.Core.Lan;
 using Edzio.Core.Persistence;
@@ -22,7 +23,12 @@ public class SendViewModel : BaseViewModel, ITransferProgress
     private readonly ILogger<WebRtcChannel> _webRtcLogger;
     private readonly ILocalDiscovery _discovery;
 
-    public ObservableCollection<string> SelectedPaths { get; } = new();
+    private readonly IFolderPicker _folderPicker;
+
+    /// <summary>The selected files and folders, one row for each item.</summary>
+    public ObservableCollection<SendItem> SelectedItems { get; } = new();
+
+    private List<string> SelectedPaths => SelectedItems.Select(i => i.Path).ToList();
 
     private string _pairingCode = "";
     private string _statusMessage = "Select files or a folder to send.";
@@ -87,11 +93,22 @@ public class SendViewModel : BaseViewModel, ITransferProgress
     public bool IsLocalPeerSend { get => _isLocalPeerSend; private set => SetProperty(ref _isLocalPeerSend, value); }
 
     public ICommand PickFilesCommand { get; }
+
+    /// <summary>Opens the folder picker and adds the picked folder to the selection.</summary>
+    public ICommand PickFolderCommand { get; }
+
+    /// <summary>Removes all items from the selection.</summary>
+    public ICommand ClearCommand { get; }
+
     public ICommand SendCommand { get; }
 
     public SendViewModel(ISignalingClient signaling, SignalingConnectionManager connectionManager,
-        TransferRepository repo, SettingsViewModel settings, ILogger<WebRtcChannel> webRtcLogger, ILocalDiscovery discovery)
+        TransferRepository repo, SettingsViewModel settings, ILogger<WebRtcChannel> webRtcLogger, ILocalDiscovery discovery,
+        IFolderPicker folderPicker)
     {
+        _folderPicker = folderPicker;
+        PickFolderCommand = new Command(async () => await PickFolderAsync());
+        ClearCommand = new Command(ClearSelection, () => SelectedItems.Count > 0);
         _signaling = signaling;
         _connectionManager = connectionManager;
         _repo = repo;
@@ -101,7 +118,7 @@ public class SendViewModel : BaseViewModel, ITransferProgress
         Title = "Send";
         PickFilesCommand = new Command(async () => await PickFilesAsync());
         SendCommand = new Command(async () => await SendAsync(),
-            () => SelectedPaths.Count > 0 && !IsBusy && (IsConnectionReady || !string.IsNullOrEmpty(LocalPeerId)));
+            () => SelectedItems.Count > 0 && !IsBusy && (IsConnectionReady || !string.IsNullOrEmpty(LocalPeerId)));
 
         ApplyConnectionState(connectionManager.State);
         connectionManager.StateChanged += (_, state) =>
@@ -118,14 +135,42 @@ public class SendViewModel : BaseViewModel, ITransferProgress
     {
         var result = await FilePicker.PickMultipleAsync();
         if (result is null) return;
-        SelectedPaths.Clear();
         AddPaths(result.Select(f => f.FullPath));
     }
 
+    private async Task PickFolderAsync()
+    {
+        try
+        {
+            var result = await _folderPicker.PickAsync();
+            if (result.IsSuccessful)
+                AddPaths(new[] { result.Folder.Path });
+        }
+        catch (Exception ex)
+        {
+            EdzioLog.Warn("SendVM", $"Folder picker failed: {ex.Message}");
+        }
+    }
+
+    private void ClearSelection()
+    {
+        SelectedItems.Clear();
+        IsComplete = false;
+        StatusMessage = "Select files or a folder to send.";
+        RefreshSelectionCommands();
+    }
+
+    private void RefreshSelectionCommands()
+    {
+        ((Command)SendCommand).ChangeCanExecute();
+        ((Command)ClearCommand).ChangeCanExecute();
+    }
+
     /// <summary>
-    /// Adds new file paths to the current selection, skipping duplicates
-    /// (case-insensitive). Shared by the file picker and drag-and-drop so
-    /// there is one code path for "files were added to the selection."
+    /// Adds files and folders to the current selection and skips paths that are
+    /// already in it (compared with <see cref="PathComparison.Comparison"/>). The file
+    /// picker, the folder picker and drag-and-drop all use this method. A folder row
+    /// gets its file count and size from a background thread.
     /// </summary>
     public void AddPaths(IEnumerable<string> paths)
     {
@@ -133,13 +178,34 @@ public class SendViewModel : BaseViewModel, ITransferProgress
         foreach (var path in paths)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
-            if (SelectedPaths.Contains(path, StringComparer.OrdinalIgnoreCase)) continue;
-            SelectedPaths.Add(path);
+            if (SelectedItems.Any(i => string.Equals(i.Path, path, PathComparison.Comparison))) continue;
+            var item = new SendItem(path, Directory.Exists(path));
+            SelectedItems.Add(item);
             added = true;
+
+            // The row shows the folder path now. DescribeFolderAsync counts the files on a
+            // thread-pool thread, then sets the row text on the UI thread. It catches and logs
+            // all exceptions, so the task never fails and the call does not wait for it.
+            // The count is only for the row text. Send builds the manifest again from the disk.
+            if (item.IsFolder)
+                _ = DescribeFolderAsync(item);
         }
 
         if (added)
-            ((Command)SendCommand).ChangeCanExecute();
+            RefreshSelectionCommands();
+    }
+
+    private static async Task DescribeFolderAsync(SendItem item)
+    {
+        try
+        {
+            var text = await Task.Run(() => SendItemText.Describe(item.Path));
+            MainThread.BeginInvokeOnMainThread(() => item.DisplayText = text);
+        }
+        catch (Exception ex)
+        {
+            EdzioLog.Warn("SendVM", $"Cannot read folder {item.Path}: {ex.Message}");
+        }
     }
 
     private async Task SendAsync()
@@ -153,9 +219,11 @@ public class SendViewModel : BaseViewModel, ITransferProgress
             StatusMessage = "Building transfer manifest...";
 
             var sessionId = Guid.NewGuid().ToString();
-            EdzioLog.Info("SendVM", $"Building manifest for {SelectedPaths.Count} path(s)");
-            var manifest = await TransferManifestBuilder.BuildAsync(sessionId, SelectedPaths);
-            EdzioLog.Info("SendVM", $"Manifest built: {manifest.Files.Count} file(s), {manifest.TotalBytes:N0} bytes");
+            EdzioLog.Info("SendVM", $"Building manifest for {SelectedItems.Count} item(s)");
+            var source = await TransferManifestBuilder.BuildSourceAsync(sessionId, SelectedPaths);
+            var manifest = source.Manifest;
+            EdzioLog.Info("SendVM",
+                $"Manifest built: {manifest.Files.Count} file(s), {manifest.Directories.Count} folder(s), {manifest.TotalBytes:N0} bytes");
 
             StatusMessage = "Waiting for connection...";
             EdzioLog.Info("SendVM", "Waiting for signaling connection...");
@@ -195,8 +263,7 @@ public class SendViewModel : BaseViewModel, ITransferProgress
                 rtcConfig, _signaling, _webRtcLogger);
             EdzioLog.Info("SendVM", $"Channel established: {channel.GetType().Name}");
 
-            var sourceRoot = Path.GetDirectoryName(SelectedPaths[0]) ?? SelectedPaths[0];
-            await TransferSession.SendAsync(sourceRoot, manifest, channel, _repo, CreateThrottledProgress());
+            await TransferSession.SendAsync(source, channel, _repo, CreateThrottledProgress());
             IsComplete = true;
             ShowProgress = false;
             StatusMessage = "Sent successfully!";
@@ -221,7 +288,8 @@ public class SendViewModel : BaseViewModel, ITransferProgress
         {
             IsBusy = true; ShowProgress = true; StatusMessage = "Building transfer manifest...";
             var sessionId = Guid.NewGuid().ToString();
-            var manifest = await TransferManifestBuilder.BuildAsync(sessionId, SelectedPaths);
+            var source = await TransferManifestBuilder.BuildSourceAsync(sessionId, SelectedPaths);
+            var manifest = source.Manifest;
 
             StatusMessage = $"Connecting to {peer.DisplayName}...";
             var advertisement = new LanEndpointAdvertisement(peer.IpAddresses, peer.Port, peer.TokenBase64, peer.CertSha256Hex);
@@ -235,8 +303,7 @@ public class SendViewModel : BaseViewModel, ITransferProgress
             var accepted = await InstantSendHandshake.ReceiveResponseAsync(channel);
             if (!accepted) { StatusMessage = $"{peer.DisplayName} declined the transfer."; IsBusy = false; ShowProgress = false; return; }
 
-            var sourceRoot = Path.GetDirectoryName(SelectedPaths[0]) ?? SelectedPaths[0];
-            await TransferSession.SendAsync(sourceRoot, manifest, channel, _repo, CreateThrottledProgress());
+            await TransferSession.SendAsync(source, channel, _repo, CreateThrottledProgress());
             IsComplete = true; ShowProgress = false; StatusMessage = "Sent successfully!";
         }
         catch (Exception ex) { EdzioLog.Error("SendVM", "Local peer send failed", ex); StatusMessage = $"Error: {ex.Message}"; }

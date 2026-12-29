@@ -18,7 +18,8 @@ public class TransferManifestTests
                     RelativePath: "folder/file.txt",
                     SizeBytes: 1024,
                     Chunks: new[] { new ChunkInfo(0, 1024, "deadbeef") })
-            });
+            },
+            Directories: new[] { "folder" });
 
         var json = System.Text.Json.JsonSerializer.Serialize(manifest);
         var restored = System.Text.Json.JsonSerializer.Deserialize<TransferManifest>(json);

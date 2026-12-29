@@ -90,12 +90,15 @@ public sealed class FragmentedMessageTests : IDisposable
         await File.WriteAllBytesAsync(Path.Combine(sourceRoot, "file.bin"), realContent);
         var realHash = Convert.ToHexString(SHA256.HashData(realContent)).ToLowerInvariant();
 
+        // Placeholder chunks have no bytes, so their hash is the SHA-256 of no data. The
+        // receiver checks pre-marked chunks on the disk, and an empty chunk passes that check.
+        var emptyHash = Convert.ToHexString(SHA256.HashData(Array.Empty<byte>())).ToLowerInvariant();
         var chunks = new List<ChunkInfo> { new(0, realContent.Length, realHash) };
         for (int i = 1; i < totalChunks; i++)
-            chunks.Add(new ChunkInfo(i, 0, $"{i:X64}"[..64]));
+            chunks.Add(new ChunkInfo(i, 0, emptyHash));
 
         var fileEntry = new FileEntry("file.bin", realContent.Length, chunks);
-        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), realContent.Length, new[] { fileEntry });
+        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), realContent.Length, new[] { fileEntry }, Array.Empty<string>());
 
         return (sourceRoot, outputRoot, manifest, realContent);
     }
@@ -122,11 +125,13 @@ public sealed class FragmentedMessageTests : IDisposable
             JsonSerializer.Serialize(manifest), TransferStatus.InProgress);
         await receiverRepo.MarkChunksReceivedAsync(manifest.SessionId,
             Enumerable.Range(1, totalChunks - 1).Select(i => (0, i)).ToList());
+        // The earlier session made the .part file. Chunk 0 is not in it yet.
+        await File.WriteAllBytesAsync(Path.Combine(outputRoot, "file.bin.part"), new byte[realContent.Length]);
 
         var (senderChannel, receiverChannel) = RecordingChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
 
-        var sendTask = TransferSession.SendAsync(sourceRoot, manifest, senderChannel, senderRepo, ct: cts.Token);
+        var sendTask = TransferSession.SendAsync(TransferSource.InFolder(sourceRoot, manifest), senderChannel, senderRepo, ct: cts.Token);
         var receiveTask = TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, receiverRepo, ct: cts.Token);
 
         await Task.WhenAll(sendTask, receiveTask);
@@ -163,7 +168,7 @@ public sealed class FragmentedMessageTests : IDisposable
         var (senderChannel, receiverChannel) = RecordingChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
-        var sendTask = TransferSession.SendAsync(sourceRoot, manifest, senderChannel, senderRepo, ct: cts.Token);
+        var sendTask = TransferSession.SendAsync(TransferSource.InFolder(sourceRoot, manifest), senderChannel, senderRepo, ct: cts.Token);
         var receiveTask = TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, receiverRepo, ct: cts.Token);
         var returnedManifest = await receiveTask;
         await sendTask;
@@ -195,14 +200,14 @@ public sealed class FragmentedMessageTests : IDisposable
         var entry = await ChunkEngine.BuildFileEntryAsync(emptyFilePath, "empty.bin");
         entry.Chunks.Should().BeEmpty("a zero-byte file has no chunks — this is exactly the scenario that previously threw");
 
-        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), 0, new[] { entry });
+        var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), 0, new[] { entry }, Array.Empty<string>());
 
         var senderRepo = RepositoryFactory.Create();
         var receiverRepo = RepositoryFactory.Create();
         var (senderChannel, receiverChannel) = RecordingChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
-        var sendTask = TransferSession.SendAsync(sourceRoot, manifest, senderChannel, senderRepo, ct: cts.Token);
+        var sendTask = TransferSession.SendAsync(TransferSource.InFolder(sourceRoot, manifest), senderChannel, senderRepo, ct: cts.Token);
         var receiveTask = TransferSession.ReceiveAsync(outputRoot, "PeerA", receiverChannel, receiverRepo, ct: cts.Token);
 
         await Task.WhenAll(sendTask, receiveTask);

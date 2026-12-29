@@ -44,6 +44,48 @@ function New-TestFileSet {
     }
 }
 
+function New-TestFolderTree {
+    <#
+    .SYNOPSIS
+    Writes a nested test folder "edzio-<RunId>-tree" with random files and empty subfolders, and returns its name.
+    .DESCRIPTION
+    The tree has these items:
+      a.bin (1 KB), sub\b.bin (300 KB), sub\deeper\c.bin (1 KB),
+      and the empty folders empty and sub\empty-too.
+    .EXAMPLE
+    $treeName = New-TestFolderTree -Folder C:\Temp\send -RunId (New-RunId)
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Folder,
+        [Parameter(Mandatory = $true)][string]$RunId
+    )
+
+    if (-not (Test-Path -LiteralPath $Folder)) {
+        New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    }
+    $Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath
+    $name = 'edzio-{0}-tree' -f $RunId
+    $root = Join-Path $Folder $name
+    foreach ($dir in @('sub\deeper', 'empty', 'sub\empty-too')) {
+        New-Item -ItemType Directory -Path (Join-Path $root $dir) -Force | Out-Null
+    }
+    $files = [ordered]@{ 'a.bin' = 1024; 'sub\b.bin' = 307200; 'sub\deeper\c.bin' = 1024 }
+    $rng = New-Object System.Security.Cryptography.RNGCryptoServiceProvider
+    try {
+        foreach ($entry in $files.GetEnumerator()) {
+            $bytes = New-Object byte[] $entry.Value
+            $rng.GetBytes($bytes)
+            [System.IO.File]::WriteAllBytes((Join-Path $root $entry.Key), $bytes)
+        }
+    }
+    finally {
+        $rng.Dispose()
+    }
+    return $name
+}
+
 function Get-FileHashMap {
     <#
     .SYNOPSIS
@@ -317,4 +359,4 @@ function New-RunId {
     return '{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $suffix
 }
 
-Export-ModuleMember -Function New-TestFileSet, Get-FileHashMap, Compare-FileHashMap, Get-LaunchSection, Get-ChannelType, Protect-LogText, Protect-TextFileTree, New-RunId
+Export-ModuleMember -Function New-TestFileSet, New-TestFolderTree, Get-FileHashMap, Compare-FileHashMap, Get-LaunchSection, Get-ChannelType, Protect-LogText, Protect-TextFileTree, New-RunId

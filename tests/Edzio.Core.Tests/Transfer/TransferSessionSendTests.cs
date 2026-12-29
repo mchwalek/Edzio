@@ -74,7 +74,8 @@ file static class TestData
         return new TransferManifest(
             SessionId:  Guid.NewGuid().ToString("N"),
             TotalBytes: file.SizeBytes,
-            Files:      new[] { file });
+            Files:      new[] { file },
+            Directories: Array.Empty<string>());
     }
 
     /// <summary>Builds an in-memory SQLite TransferRepository.</summary>
@@ -156,9 +157,9 @@ file static class TempFiles
         var filePath = Path.Combine(root, "file.bin");
         await File.WriteAllBytesAsync(filePath, content);
 
-        var manifest = await TransferManifestBuilder.BuildAsync(
+        var manifest = (await TransferManifestBuilder.BuildSourceAsync(
             Guid.NewGuid().ToString("N"),
-            new[] { filePath });
+            new[] { filePath })).Manifest;
 
         return (root, manifest);
     }
@@ -191,7 +192,7 @@ public class TransferSessionSendTests
             var repo    = TestData.InMemoryRepository();
             var channel = new StubChannel(MessageHelpers.ResumeMessage()); // no skips
 
-            await TransferSession.SendAsync(root, manifest, channel, repo);
+            await TransferSession.SendAsync(TransferSource.InFolder(root, manifest), channel, repo);
 
             var sent = channel.Sent;
             // First message must be Manifest
@@ -232,7 +233,7 @@ public class TransferSessionSendTests
             var channel = new StubChannel(
                 MessageHelpers.ResumeMessage(new[] { (0, 0) }));
 
-            await TransferSession.SendAsync(root, manifest, channel, repo);
+            await TransferSession.SendAsync(TransferSource.InFolder(root, manifest), channel, repo);
 
             var chunkMessages = channel.Sent
                 .Where(MessageHelpers.IsChunk)
@@ -270,7 +271,7 @@ public class TransferSessionSendTests
             // deliberately NOT (0,0), which a case-sensitivity bug would default to.
             var channel = new StubChannel(MessageHelpers.ResumeMessage(new[] { (0, 1) }));
 
-            await TransferSession.SendAsync(root, manifest, channel, repo);
+            await TransferSession.SendAsync(TransferSource.InFolder(root, manifest), channel, repo);
 
             var chunkMessages = channel.Sent
                 .Where(MessageHelpers.IsChunk)
@@ -300,7 +301,7 @@ public class TransferSessionSendTests
             var reports  = new List<TransferProgress>();
             var progress = new SyncProgress<TransferProgress>(p => reports.Add(p));
 
-            await TransferSession.SendAsync(root, manifest, channel, repo, progress);
+            await TransferSession.SendAsync(TransferSource.InFolder(root, manifest), channel, repo, progress);
 
             // One progress report per chunk
             Assert.Equal(2, reports.Count);
@@ -335,7 +336,7 @@ public class TransferSessionSendTests
             var channel = new StubChannel(MessageHelpers.ErrorMessage());
 
             await Assert.ThrowsAsync<TransferException>(
-                () => TransferSession.SendAsync(root, manifest, channel, repo));
+                () => TransferSession.SendAsync(TransferSource.InFolder(root, manifest), channel, repo));
         }
         finally
         {
@@ -354,7 +355,7 @@ public class TransferSessionSendTests
             var repo    = TestData.InMemoryRepository();
             var channel = new StubChannel(MessageHelpers.ResumeMessage());
 
-            await TransferSession.SendAsync(root, manifest, channel, repo);
+            await TransferSession.SendAsync(TransferSource.InFolder(root, manifest), channel, repo);
 
             var session = await repo.GetSessionAsync(manifest.SessionId);
             Assert.NotNull(session);
@@ -378,7 +379,7 @@ public class TransferSessionSendTests
             var repo    = TestData.InMemoryRepository();
             var channel = new StubChannel(MessageHelpers.ResumeMessage()); // no skips
 
-            await TransferSession.SendAsync(root, manifest, channel, repo);
+            await TransferSession.SendAsync(TransferSource.InFolder(root, manifest), channel, repo);
 
             var doneIndex = channel.Sent.FindIndex(MessageHelpers.IsDone);
             Assert.True(doneIndex >= 0, "the session must send a Done message");

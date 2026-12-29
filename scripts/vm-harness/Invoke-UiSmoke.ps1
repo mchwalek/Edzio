@@ -4,13 +4,15 @@ Runs the UI smoke test of the desktop app on the host and in the VM.
 .DESCRIPTION
 Every step is required. There is no switch to skip a step.
 1. Host page checks: starts the host app and runs Invoke-EdzioPageSmoke
-   (Home, Settings, Send with the real file picker, Receive).
+   (Home, Settings, Send with the real file picker, the real folder picker
+   and the Clear button, Receive).
 2. VM page check: only the Receive page (the pairing code shows), through
    Invoke-GuestUia.ps1 (action PageSmoke) in a scheduled task on the guest
    desktop. The UI transfer needs this page. The VM runs no Home, Settings or
    Send checks.
 3. One UI transfer: Invoke-TransferTest.ps1 -Transport Lan -Direction
-   HostToVm -UiSender into <OutDir>\ui-transfer. The script first checks that
+   HostToVm -UiSender -SendFolder into <OutDir>\ui-transfer. The host Send
+   page sends 4 files and a nested folder with empty subfolders. The script first checks that
    the VM NIC is bridged.
 When an app exits during a check (#28), the script saves the crash evidence
 (host: <OutDir>\host-crash, VM: <OutDir>\vm-crash) and prints its path. It
@@ -115,7 +117,8 @@ try {
     $hostProcess = Invoke-WithoutVmPassword { Start-EdzioApp -ExePath $HostExePath }
     $hostWindow = Get-EdzioWindow -ProcessId $hostProcess.Id -TimeoutSec 10
     $names = @(New-TestFileSet -Folder $hostFolder -RunId $runId)
-    foreach ($check in @(Invoke-EdzioPageSmoke -Process $hostProcess -Window $hostWindow -Folder $hostFolder -FileNames $names)) {
+    $treeName = New-TestFolderTree -Folder $hostFolder -RunId $runId
+    foreach ($check in @(Invoke-EdzioPageSmoke -Process $hostProcess -Window $hostWindow -Folder $hostFolder -FileNames $names -FolderName $treeName)) {
         Add-Check -Machine 'host' -Check $check
     }
 }
@@ -188,9 +191,10 @@ try {
     $guestIp = Get-VmIPv4 -ExpectBridged -TimeoutSec 90
     Write-Step ('the VM NIC is bridged, guest IP {0}' -f $guestIp)
     $names = @(New-TestFileSet -Folder $sendFolder -RunId $runId)
+    $treeName = New-TestFolderTree -Folder $sendFolder -RunId $runId
     # The result object is the last pipeline object of the script.
     $transfer = @(& (Join-Path $here 'Invoke-TransferTest.ps1') -Transport Lan -Direction HostToVm -SourceFolder $sendFolder `
-            -FileNames $names -OutDir $transferDir -UiSender -Redact:$Redact -PassThru) | Select-Object -Last 1
+            -FileNames $names -SendFolder $treeName -OutDir $transferDir -UiSender -Redact:$Redact -PassThru) | Select-Object -Last 1
     if ($null -eq $transfer) { throw 'Invoke-TransferTest.ps1 returned no result' }
     $crash = $transfer.PSObject.Properties['crashEvidence']
     if ($null -ne $crash -and $null -ne $crash.Value) {
@@ -204,7 +208,7 @@ try {
     # Delete the received files in the guest.
     if (-not [string]::IsNullOrEmpty([string]$transfer.receivedFolder)) {
         try {
-            Invoke-GuestUiaAction -Action DeleteFiles -Data @{ folder = [string]$transfer.receivedFolder; fileNames = $names } -Mode Hidden | Out-Null
+            Invoke-GuestUiaAction -Action DeleteFiles -Data @{ folder = [string]$transfer.receivedFolder; fileNames = $names; folderNames = @($treeName) } -Mode Hidden | Out-Null
         }
         catch {
             Write-Step ('delete the received files in the guest failed: {0}' -f $_.Exception.Message)

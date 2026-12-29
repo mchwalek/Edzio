@@ -69,7 +69,7 @@ public sealed class FullPipelineBenchmarkTests : IDisposable
 
         var entry = await Core.Transfer.ChunkEngine.BuildFileEntryAsync(sourceFile, "test.bin");
         var manifest = new Core.Models.TransferManifest(
-            Guid.NewGuid().ToString("N"), data.Length, new[] { entry });
+            Guid.NewGuid().ToString("N"), data.Length, new[] { entry }, Array.Empty<string>());
 
         var senderRepo   = CreateOnDiskRepository(Path.Combine(_testDir, "sender.db"));
         var receiverRepo = CreateOnDiskRepository(Path.Combine(_testDir, "receiver.db"));
@@ -95,7 +95,7 @@ public sealed class FullPipelineBenchmarkTests : IDisposable
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
         var sendTask = Core.Transfer.TransferSession.SendAsync(
-            sourceRoot, manifest, offererChannel, senderRepo, ct: cts.Token);
+            Core.Transfer.TransferSource.InFolder(sourceRoot, manifest), offererChannel, senderRepo, ct: cts.Token);
         var receiveTask = Core.Transfer.TransferSession.ReceiveAsync(
             outputRoot, "PeerA", answererChannel, receiverRepo, ct: cts.Token);
 

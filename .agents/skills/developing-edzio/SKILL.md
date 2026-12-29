@@ -9,7 +9,7 @@ metadata:
 
 ## Architecture in One Paragraph
 
-Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platform code), **Edzio.SignalingServer** (ASP.NET Core + SignalR, matches peers via 6-char codes, never sees file data), and **Edzio.Desktop** (MAUI Windows app). The transfer goes in this order. First, mDNS (nearby devices) or a pairing code finds the peer. Then `TransferChannelNegotiator` picks a channel: TLS over TCP on the same LAN, WebRTC otherwise. Then a chunked manifest and SHA-256-verified chunks follow. Resume works when the same session ID reconnects. Nearby-device sends skip signaling and connect with `LanDirect.TryConnectAsync`. WebRTC uses 8 striped SCTP associations (`MultiWebRtcChannel`). The desktop app creates a new session ID for each send, so a manual retry does not resume yet. All transfer logic lives in Core so future platforms (Android, Web) reuse it unchanged.
+Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platform code), **Edzio.SignalingServer** (ASP.NET Core + SignalR, matches peers via 6-char codes, never sees file data), and **Edzio.Desktop** (MAUI Windows app). The transfer goes in this order. First, mDNS (nearby devices) or a pairing code finds the peer. Then `TransferChannelNegotiator` picks a channel: TLS over TCP on the same LAN, WebRTC otherwise. Then a chunked manifest and SHA-256-verified chunks follow. Resume works when the same session ID reconnects. The database marks each received chunk. Before Resume, the receiver hashes each marked chunk in the `.part` file (`ChunkEngine.VerifyChunksOnDisk`). Resume lists only the chunks that match. The sender sends all other chunks again. Nearby-device sends skip signaling and connect with `LanDirect.TryConnectAsync`. WebRTC uses 8 striped SCTP associations (`MultiWebRtcChannel`). The desktop app creates a new session ID for each send, so a manual retry does not resume yet. All transfer logic lives in Core so future platforms (Android, Web) reuse it unchanged.
 
 ## Key Types
 
@@ -21,7 +21,10 @@ Edzio has three parts: **Edzio.Core** (shared .NET 8 library — no UI, no platf
 | `TransferPathOptions` | `Core/Transfer/` | Record with `AllowLanDirect` and `AllowWebRtc`. Presets: `Default` (both, the app), `LanDirectOnly`, `WebRtcOnly`. A `TransferChannelNegotiator` overload takes it. `tools/Edzio.TransferCli` sets it from `--transport`. The desktop app always uses `Default`. |
 | `TransferSession` | `Core/Transfer/` | Static class. `SendAsync` + `ReceiveAsync` implement the full wire protocol. |
 | `ChunkEngine` | `Core/Transfer/` | Splits files into 256 KB chunks (262,135-byte payload plus a 9-byte header = 262,144 bytes), computes SHA-256, writes/assembles on receive. |
-| `TransferManifestBuilder` | `Core/Transfer/` | Builds `TransferManifest` from a list of file/folder paths. |
+| `TransferManifestBuilder` | `Core/Transfer/` | Builds `TransferManifest` from a list of file and folder paths. Use `BuildSourceAsync`. It returns a `TransferSource` (the manifest and the full source path of each file and folder), so the items can have different parent folders. It throws `TransferException` when two items have the same name. It compares names with `PathComparison`, which ignores case on Windows and macOS only. |
+| `TransferManifest.Directories` | `Core/Models/` | List of all folder paths in the tree, empty folders included. It is never null. It is empty when the send has no folders. The receiver makes each folder. |
+| `TransferSource` | `Core/Transfer/` | A manifest and the local path of each file and folder in it. The constructor refuses unsafe manifest paths. Examples are a rooted path, `..` and an invalid file name character. On Windows, device names and segments that end in a dot or a space are also unsafe. `TransferSource.InFolder(root, manifest)` puts each path under `root` and checks that it stays there. `TransferSession.ReceiveAsync` calls `InFolder` before it writes to disk or to the database. On an unsafe path it sends an `Error` message and throws. The sender gets a `TransferSource` from `TransferManifestBuilder.BuildSourceAsync`. |
+| `SendItemText` | `Core/Transfer/` | The text of one row in the Send list. A file row is its path. A folder row is `📁 <name> (<n> files, <size>)`. It reads the full tree, so do not call it on the UI thread. |
 | `TransferRepository` | `Core/Persistence/` | SQLite via EF Core. Tracks session state and which chunks have been received. |
 | `ISignalingClient` | `Core/Signaling/` | WebRTC handshake via SignalR. Real impl: `SignalingClient`. Test double: `FakeSignalingClient`. |
 | `ILocalDiscovery` | `Core/Discovery/` | mDNS via Makaretu.Dns. Real impl: `MdnsDiscovery`. Test double: `FakeLocalDiscovery`. |
@@ -40,7 +43,7 @@ Every `ITransferChannel` message starts with a 1-byte type prefix:
 
 | Byte | Name | Payload |
 | ---- | ---- | ------- |
-| `0x01` | Manifest | UTF-8 JSON of `TransferManifest` |
+| `0x01` | Manifest | UTF-8 JSON of `TransferManifest`. The `Directories` field lists folder paths. |
 | `0x02` | Resume | UTF-8 JSON array of `{fileIndex,chunkIndex}` |
 | `0x03` | Chunk | `[4-byte LE fileIndex][4-byte LE chunkIndex][data]` |
 | `0x04` | Done | empty |
