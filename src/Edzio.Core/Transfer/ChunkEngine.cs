@@ -147,6 +147,61 @@ public static class ChunkEngine
     }
 
     /// <summary>
+    /// Returns the chunks from <paramref name="chunks"/> whose bytes in the <c>.part</c> file
+    /// have the SHA-256 from the manifest. A chunk is not returned when its <c>.part</c> file
+    /// is missing, is too short or has different bytes at the chunk offset.
+    /// </summary>
+    /// <remarks>
+    /// The receiver calls this before it sends Resume. The database tells which chunks were
+    /// written, but the file can change after that. For example, a user can delete it.
+    /// </remarks>
+    /// <param name="target">The manifest and the local path of each file to write.</param>
+    /// <param name="chunks">The chunks that the database marks as received.</param>
+    /// <returns>The chunks that are correct on the disk.</returns>
+    public static HashSet<(int FileIndex, int ChunkIndex)> VerifyChunksOnDisk(
+        TransferSource target, IEnumerable<(int FileIndex, int ChunkIndex)> chunks)
+    {
+        var verified = new HashSet<(int FileIndex, int ChunkIndex)>();
+        var buffer = new byte[ChunkSize];
+
+        foreach (var fileGroup in chunks.GroupBy(c => c.FileIndex))
+        {
+            int fileIndex = fileGroup.Key;
+            if (fileIndex < 0 || fileIndex >= target.Manifest.Files.Count)
+                continue;
+
+            var partPath = target.LocalFiles[fileIndex] + ".part";
+            if (!File.Exists(partPath))
+                continue;
+
+            var fileChunks = target.Manifest.Files[fileIndex].Chunks;
+            var offsets = new long[fileChunks.Count];
+            for (int i = 1; i < fileChunks.Count; i++)
+                offsets[i] = offsets[i - 1] + fileChunks[i - 1].SizeBytes;
+
+            using var stream = new FileStream(partPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            foreach (var (_, chunkIndex) in fileGroup)
+            {
+                if (chunkIndex < 0 || chunkIndex >= fileChunks.Count)
+                    continue;
+
+                long offset = offsets[chunkIndex];
+                int size = fileChunks[chunkIndex].SizeBytes;
+                if (size < 0 || size > ChunkSize || stream.Length < offset + size)
+                    continue;
+
+                stream.Position = offset;
+                stream.ReadExactly(buffer, 0, size);
+                var actual = Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, size))).ToLowerInvariant();
+                if (actual == fileChunks[chunkIndex].Sha256)
+                    verified.Add((fileIndex, chunkIndex));
+            }
+        }
+
+        return verified;
+    }
+
+    /// <summary>
     /// Promotes a completed <c>.part</c> file to its final name. The caller must
     /// have disposed the part stream first.
     /// </summary>

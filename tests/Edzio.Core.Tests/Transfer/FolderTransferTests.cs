@@ -203,6 +203,54 @@ public sealed class FolderTransferTests : IDisposable
         Directory.Exists(Path.Combine(outputRoot, "Photos", "empty")).Should().BeTrue();
     }
 
+    [Theory(Timeout = 60000)]
+    [InlineData("delete", 8)]
+    [InlineData("truncate", 8)]
+    [InlineData("corrupt", 6)]
+    public async Task ResumeAfterPartFileDamage_ResendsTheLostChunks(string damage, int expectedResent)
+    {
+        // 600,000 bytes give 3 chunks per file. The first 4 chunks are all of file 0
+        // (sub/deeper/low.bin) and chunk 0 of file 1 (sub/mid.bin).
+        var folder = MakeTree(Path.Combine(_testDir, "src"), "Photos", 600_000);
+        var outputRoot = Path.Combine(_testDir, "out");
+        Directory.CreateDirectory(outputRoot);
+        var source = await TransferManifestBuilder.BuildSourceAsync(Guid.NewGuid().ToString("N"), new[] { folder });
+        source.Manifest.Files[0].RelativePath.Should().Be("Photos/sub/deeper/low.bin");
+        var receiverRepo = RepositoryFactory.Create();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+
+        var (firstSender, firstReceiver) = PipeChannel.CreatePair();
+        firstReceiver.FailAfterChunks = 4;
+        var firstSend = TransferSession.SendAsync(source, firstSender, RepositoryFactory.Create(), ct: cts.Token);
+        var firstReceive = () => TransferSession.ReceiveAsync(outputRoot, "PeerA", firstReceiver, receiverRepo, ct: cts.Token);
+        await firstReceive.Should().ThrowAsync<IOException>();
+        await firstSend;
+
+        var part = Path.Combine(outputRoot, "Photos", "sub", "deeper", "low.bin.part");
+        switch (damage)
+        {
+            case "delete":
+                File.Delete(part);
+                break;
+            case "truncate":
+                using (var stream = new FileStream(part, FileMode.Open)) stream.SetLength(100_000);
+                break;
+            case "corrupt":
+                using (var stream = new FileStream(part, FileMode.Open)) { stream.Position = 10; stream.WriteByte(0xFF); stream.WriteByte(0x00); }
+                break;
+        }
+
+        var (secondSender, secondReceiver) = PipeChannel.CreatePair();
+        await Task.WhenAll(
+            TransferSession.SendAsync(source, secondSender, RepositoryFactory.Create(), ct: cts.Token),
+            TransferSession.ReceiveAsync(outputRoot, "PeerA", secondReceiver, receiverRepo, ct: cts.Token));
+
+        // 9 chunks less the 4 received. "delete" and "truncate" lose the 3 chunks of file 0.
+        // "corrupt" changes bytes in chunk 0 of file 0 only.
+        CountChunks(secondSender.SentMessages).Should().Be(expectedResent);
+        HashTree(Path.Combine(outputRoot, "Photos")).Should().BeEquivalentTo(HashTree(folder));
+    }
+
     /// <summary>
     /// Makes a ManifestChunk message with one fragment: the type byte, totalParts = 1 and
     /// partIndex = 0 (little-endian), then the JSON. A hostile peer can send any JSON, so the

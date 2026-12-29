@@ -90,9 +90,12 @@ public sealed class FragmentedMessageTests : IDisposable
         await File.WriteAllBytesAsync(Path.Combine(sourceRoot, "file.bin"), realContent);
         var realHash = Convert.ToHexString(SHA256.HashData(realContent)).ToLowerInvariant();
 
+        // Placeholder chunks have no bytes, so their hash is the SHA-256 of no data. The
+        // receiver checks pre-marked chunks on the disk, and an empty chunk passes that check.
+        var emptyHash = Convert.ToHexString(SHA256.HashData(Array.Empty<byte>())).ToLowerInvariant();
         var chunks = new List<ChunkInfo> { new(0, realContent.Length, realHash) };
         for (int i = 1; i < totalChunks; i++)
-            chunks.Add(new ChunkInfo(i, 0, $"{i:X64}"[..64]));
+            chunks.Add(new ChunkInfo(i, 0, emptyHash));
 
         var fileEntry = new FileEntry("file.bin", realContent.Length, chunks);
         var manifest = new TransferManifest(Guid.NewGuid().ToString("N"), realContent.Length, new[] { fileEntry }, Array.Empty<string>());
@@ -122,6 +125,8 @@ public sealed class FragmentedMessageTests : IDisposable
             JsonSerializer.Serialize(manifest), TransferStatus.InProgress);
         await receiverRepo.MarkChunksReceivedAsync(manifest.SessionId,
             Enumerable.Range(1, totalChunks - 1).Select(i => (0, i)).ToList());
+        // The earlier session made the .part file. Chunk 0 is not in it yet.
+        await File.WriteAllBytesAsync(Path.Combine(outputRoot, "file.bin.part"), new byte[realContent.Length]);
 
         var (senderChannel, receiverChannel) = RecordingChannel.CreatePair();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));

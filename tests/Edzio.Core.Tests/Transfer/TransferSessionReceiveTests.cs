@@ -211,6 +211,8 @@ public sealed class TransferSessionReceiveTests : IDisposable
             JsonSerializer.Serialize(manifest),
             TransferStatus.InProgress);
         await repo.MarkChunkReceivedAsync(manifest.SessionId, 0, 0);
+        // The earlier session wrote chunk (0,0) into the .part file.
+        await File.WriteAllBytesAsync(Path.Combine(_outputRoot, "greeting.txt.part"), c0.Concat(new byte[c1.Length]).ToArray());
 
         var channel = new StubChannel();
         channel.EnqueueInbound(MessageBuilder.ManifestMessage(manifest));
@@ -232,6 +234,39 @@ public sealed class TransferSessionReceiveTests : IDisposable
         Assert.Single(items);
         Assert.Equal(0, items[0].GetProperty("fileIndex").GetInt32());
         Assert.Equal(0, items[0].GetProperty("chunkIndex").GetInt32());
+    }
+
+    // ------------------------------------------------------------------
+    // Test 3b — Resume: chunk (0,0) is in the DB but its .part file is gone.
+    // Resume must not list it, so the sender sends it again.
+    // ------------------------------------------------------------------
+    [Fact]
+    public async Task ResumeReceive_MarkedChunkMissingOnDisk_IsNotListedAndArrivesAgain()
+    {
+        var (manifest, c0, c1) = BuildTwoChunkFixture();
+        var repo    = RepositoryFactory.Create();
+        await repo.SaveSessionAsync(
+            manifest.SessionId, "PeerA",
+            TransferDirection.Receive,
+            JsonSerializer.Serialize(manifest),
+            TransferStatus.InProgress);
+        await repo.MarkChunkReceivedAsync(manifest.SessionId, 0, 0);
+
+        var channel = new StubChannel();
+        channel.EnqueueInbound(MessageBuilder.ManifestMessage(manifest));
+        channel.EnqueueInbound(MessageBuilder.ChunkMessage(0, 0, c0));
+        channel.EnqueueInbound(MessageBuilder.ChunkMessage(0, 1, c1));
+        channel.EnqueueInbound(MessageBuilder.DoneMessage());
+
+        await TransferSession.ReceiveAsync(_outputRoot, "PeerA", channel, repo);
+
+        byte[] resumeMsg = channel.SentMessages[0];
+        Assert.Equal((byte)TransferMessageType.ResumeChunk, resumeMsg[0]);
+        string resumeJson = Encoding.UTF8.GetString(resumeMsg, 9, resumeMsg.Length - 9);
+        using var doc = JsonDocument.Parse(resumeJson);
+        Assert.Empty(doc.RootElement.EnumerateArray());
+        Assert.Equal("Hello, World!", await File.ReadAllTextAsync(Path.Combine(_outputRoot, "greeting.txt")));
+        Assert.Equal(2, (await repo.GetReceivedChunksAsync(manifest.SessionId)).Count);
     }
 
     // ------------------------------------------------------------------

@@ -299,7 +299,13 @@ public static class TransferSession
         // 3. Load already-received chunks from the repository
         IReadOnlyList<(int FileIndex, int ChunkIndex)> existingChunks =
             await repository.GetReceivedChunksAsync(manifest.SessionId);
-        var receivedSet = new HashSet<(int, int)>(existingChunks);
+
+        // The database rows tell which chunks were written in an earlier session. The .part
+        // file can be missing, short or changed since then, so check each chunk on the disk.
+        // markedSet holds the rows, which must not get duplicates (unique index).
+        // receivedSet holds the chunks that are correct on the disk. The sender sends all others.
+        var markedSet = new HashSet<(int, int)>(existingChunks);
+        var receivedSet = ChunkEngine.VerifyChunksOnDisk(target, existingChunks);
 
         // 4. Save/update session in repository
         await repository.SaveSessionAsync(
@@ -312,17 +318,17 @@ public static class TransferSession
         // 5. Build and send Resume message (0x07, fragmented — large resume sets
         // can exceed one message just like the manifest)
         byte[] resumeJsonBytes = JsonSerializer.SerializeToUtf8Bytes(
-            existingChunks.Select(c => new { fileIndex = c.FileIndex, chunkIndex = c.ChunkIndex }));
+            receivedSet.Select(c => new { fileIndex = c.FileIndex, chunkIndex = c.ChunkIndex }));
         await SendFragmentedAsync(channel, TransferMessageType.ResumeChunk, resumeJsonBytes, ct);
 
         // 6. Receive chunks until Done (0x04)
         int totalChunks = manifest.Files.Sum(f => f.Chunks.Count);
-        long bytesReceived = existingChunks.Sum(c =>
+        long bytesReceived = receivedSet.Sum(c =>
         {
             var file = manifest.Files[c.FileIndex];
             return (long)file.Chunks[c.ChunkIndex].SizeBytes;
         });
-        int chunksComplete = existingChunks.Count;
+        int chunksComplete = receivedSet.Count;
 
         // One kept-open .part stream per file — chunks are written at their final
         // offsets, so there are no per-chunk temp files and no assembly copy pass.
@@ -378,10 +384,12 @@ public static class TransferSession
 
                         await ChunkEngine.WriteChunkAsync(partStream, manifest, fileIndex, chunkIndex, data, ct);
 
-                        // Only queue a DB mark the first time we see this chunk —
+                        // Only queue a DB mark when the chunk has no row yet —
                         // re-sent chunks are rewritten (harmless, idempotent) but must
-                        // not produce duplicate rows.
-                        if (receivedSet.Add((fileIndex, chunkIndex)))
+                        // not produce duplicate rows. A chunk that failed the disk check
+                        // has a row already.
+                        receivedSet.Add((fileIndex, chunkIndex));
+                        if (markedSet.Add((fileIndex, chunkIndex)))
                         {
                             pendingMarks.Add((fileIndex, chunkIndex));
                             if (pendingMarks.Count >= MarkFlushBatchSize)
